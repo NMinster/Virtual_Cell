@@ -406,6 +406,10 @@ def run(cfg, dataset: str | None = None):
                 print(f"  download by hand from {src.get('url') or src.get('accession') or 'the source in the notes'} "
                       f"and put it under {folder}/")
             continue
+        if folder.is_symlink() and not folder.exists():
+            # a link whose target is gone would make mkdir fail with FileExistsError
+            print(f"  {folder} is a link to {os.readlink(folder)}, which does not exist; removing the link")
+            folder.unlink()
         if kind == "url":
             records = _fetch_urls(entry, folder)
         elif kind == "osf":
