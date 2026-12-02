@@ -28,6 +28,8 @@ REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
 
 from ovary_fm.bench.metrics import bh, de_members, pds_cosine, rescale  # noqa: E402
+from ovary_fm.bench.runner import subsample_by_animal  # noqa: E402
+from ovary_fm.qc import knee_cutoff  # noqa: E402
 from ovary_fm.config import apply_override, load_config  # noqa: E402
 from ovary_fm.harmonise import crosswalk_lookup  # noqa: E402
 
@@ -45,7 +47,14 @@ def test_config_carries_the_plan():
     assert cfg["benchmark"]["t3"]["de"]["nmae_min_genes"] == 10
     assert cfg["benchmark"]["t3"]["members"] == ["pds_cosine", "expr_mse", "de_direction_fidelity",
                                                  "de_direction_reach", "de_sig_jaccard", "de_lfc_nmae"]
-    assert cfg["benchmark"]["t3"]["baseline"] == "b1_else_b0"
+    assert cfg["benchmark"]["t3"]["baseline"] == "b0"                        # the scale is anchored on the control copy
+    assert cfg["benchmark"]["t3"]["min_de_genes_to_score"] == 5             # the signal gate
+    assert cfg["benchmark"]["t3"]["pds"]["min_pool"] == 5
+    assert cfg["benchmark"]["t3"]["replicate"]["expr_mse_depth_correction"] == 4
+    assert cfg["benchmark"]["t3"]["max_cells_per_group"] == 1000
+    assert cfg["qc"]["cell_calling"]["mode"] == "auto"
+    hit = crosswalk_lookup(cfg["crosswalk"], "huang2025", "Cumulus 1")
+    assert hit["major"] == "Granulosa" and hit["fine"] == "cumulus cell"
     assert "Egr1" in cfg["benchmark"]["t3"]["exclude_genes"]["ovulation"]
     assert cfg["benchmark"]["margins"]["t3_context_score"] == 0.05
     assert cfg["crosswalk"]["major_types"] == ["Oocytes", "Granulosa", "Luteal", "Theca", "Stromal", "Endothelial",
@@ -76,6 +85,28 @@ def test_crosswalk_lookup_levels():
     assert hit["major"] == "Granulosa" and hit["status"] == "mapped_global"
     hit = crosswalk_lookup(cw, "nobody", "mystery cells")
     assert hit["major"] == "Unassigned" and hit["status"] == "unmapped"
+    # the stem rule: Huang 2025's numbered clusters and time-split names
+    for label, major in (("Granulosa 3", "Granulosa"), ("Stroma 1", "Stromal"), ("Theca_00", "Theca"),
+                         ("Luteal Cells", "Luteal"), ("Endothelial 2", "Endothelial"), ("Myeloid", "Immune")):
+        hit = crosswalk_lookup(cw, "huang2025", label)
+        assert hit["major"] == major, (label, hit)
+        assert hit["status"] in ("mapped_dataset", "mapped_global", "mapped_stem")
+
+
+def test_knee_cutoff_and_group_cap():
+    rng = np.random.default_rng(0)
+    cells = rng.negative_binomial(5, 5 / 5000, size=5000) + 500        # ~5,000 real cells around 5,000 UMIs
+    empties = rng.poisson(40, size=400000)                               # 400,000 empty droplets
+    counts = np.concatenate([cells, empties])
+    cut = knee_cutoff(counts, expected_cells=8000, min_counts=200)
+    kept = counts >= cut
+    assert 200 <= cut < 1500 and 4500 <= kept.sum() <= 5500             # the knee keeps the cells, drops the soup
+    idx = np.arange(3000)
+    animals = np.array(["a"] * 2400 + ["b"] * 500 + ["c"] * 100)
+    sub = subsample_by_animal(idx, animals, 1000, np.random.default_rng(0))
+    counts_by = pd.Series(animals[sub]).value_counts()
+    assert len(sub) <= 1000 and counts_by["a"] > counts_by["b"] > counts_by["c"] >= 1   # proportional, nobody lost
+    assert len(subsample_by_animal(idx[:300], animals[:300], 1000, np.random.default_rng(0))) == 300
 
 
 # --- the members -----------------------------------------------------------------------
@@ -147,6 +178,11 @@ def test_qc_infers_the_modality_and_keeps_the_design(synthetic):
     assert qc.loc["synth_benayoun", "suspension_type"] == "nucleus"
     assert qc.loc["synth_mouse_comp", "suspension_type"] == "nucleus"
     assert qc.loc["synth_isola", "n_animals"] == 8 and qc.loc["synth_huang", "n_animals"] == 9
+    assert qc.loc["synth_benayoun", "n_animals"] == 6            # read from the GEO RAW layout, one matrix per animal
+    assert qc.loc["synth_benayoun", "n_author_labels"] == 9      # the labels came from the cell_info table
+    assert qc.loc["synth_unlabelled", "n_author_labels"] == 1    # 'unlabelled'
+    assert qc.loc["synth_unlabelled", "n_animals"] == 6          # twelve csv libraries, animal_regex folds them to six
+    assert set(qc.loc["synth_unlabelled", "conditions"].split(";")) == {"young", "old"}   # regex patterns on the sample names
     assert set(qc.loc["synth_huang", "conditions"].split(";")) == {"hcg_0h", "hcg_4h", "hcg_12h"}
     for name in qc.index:
         assert qc.loc[name, "cells_out"] >= 0.8 * qc.loc[name, "cells_in"]
@@ -167,7 +203,15 @@ def test_harmonise_crosswalk_and_corpus(synthetic):
     assert list(unmapped["author_label"]) == ["mystery cells"]
     assert (review.loc[review["author_label"] == "Epithelium B", "major_type"] == "Endothelial").all()
     corpus = ad.read_h5ad(synthetic["data"] / "corpus" / "corpus.h5ad")
-    assert set(corpus.obs["dataset"]) == {"synth_isola", "synth_benayoun", "synth_huang"}   # the held-out one is not pooled
+    assert set(corpus.obs["dataset"]) == {"synth_isola", "synth_benayoun", "synth_unlabelled", "synth_huang"}
+    # the unlabelled dataset got its types transferred, and they are right
+    un = corpus[corpus.obs["dataset"] == "synth_unlabelled"]
+    assert set(un.obs["crosswalk_status"].astype(str)) <= {"transferred", "transferred_low_confidence"}
+    assert manifest.loc["synth_unlabelled", "labels"] == "transferred"
+    cell_info = pd.read_csv(synthetic["data"] / "raw" / "synth_unlabelled" / "synth_unlabelled_cell_info.txt.gz", sep="\t").set_index("cell")
+    bare = [i.split(":", 1)[1] for i in un.obs_names]
+    assert (un.obs["major_type"].astype(str).to_numpy() == cell_info["true_type"].reindex(bare).to_numpy()).mean() > 0.95
+    assert set(un.obs["assay"].astype(str)) == {"10x 3'", "Smart-seq2"}     # assay_patterns per library
     assert (synthetic["data"] / "corpus" / "heldout_synth_mouse_comp.h5ad").exists()
     assert "suspension_type" in corpus.obs and set(corpus.obs["suspension_type"]) == {"cell", "nucleus"}
     truth = corpus.obs["major_type"].astype(str)
@@ -191,7 +235,7 @@ def test_bench_ceilings_and_baselines(synthetic):
     assert (scorable["replicate_level"] == "animals").all()
     # the planted ageing response comes out differential in the stroma, and the b1 transfer exists across the two ageing sets
     iso = scorable[(scorable["context"] == "synth_isola_ageing") & (scorable["compartment"] == "Stromal")].iloc[0]
-    assert iso["n_de_real"] >= 4 and iso["n_b1_sources"] == 1
+    assert iso["n_de_real"] >= 4 and iso["n_b1_sources"] >= 1          # the other ageing datasets (labelled or transferred)
     de = pd.read_csv(synthetic["results"] / "tables" / "bench" / "de" / "synth_isola_ageing_age_9mo_Stromal.csv").set_index("gene")
     assert de.loc["Cdkn1a", "sig"] and de.loc["Cdkn1a", "lfc"] > 1 and de.loc["Col1a1", "lfc"] < -0.5
     # ovulation has no other dataset to transfer from
@@ -214,10 +258,12 @@ def test_scores_are_anchored(synthetic):
     b0 = pd.read_csv(tables / "scores_b0.csv")
     b1 = pd.read_csv(tables / "scores_b1.csv")
     stub = pd.read_csv(tables / "scores_stub.csv")
-    # b0 scored against itself is exactly 0 on every member where b0 is the baseline
-    own = b0[b0["baseline_used"] == "b0"]
+    # b0 scored against itself is exactly 0 on every deterministic member (the scale is anchored on it)
     for m in ("expr_mse", "de_direction_fidelity", "de_sig_jaccard"):
-        assert np.allclose(own[f"s_b0_{m}"].dropna(), 0.0, atol=1e-9)
+        assert np.allclose(b0[f"s_{m}"].dropna(), 0.0, atol=1e-9)
+    assert np.allclose(b0["bundle_score"].dropna(), 0.0, atol=1e-9)
+    # b1 is scored as a model: positive where a source carries the same response
+    assert (b1["bundle_score"] > 0).mean() >= 0.75
     # where a transfer source exists the transfer beats the control copy on the DE members
     merged = b1.merge(b0, on="bundle_id", suffixes=("_b1", "_b0"))
     merged = merged[merged["n_real_de_b1"] >= 10]
@@ -228,14 +274,15 @@ def test_scores_are_anchored(synthetic):
     assert (merged["u_expr_mse_b1"] <= merged["u_expr_mse_b0"] * 1.5).all()
     # the stub covers every scorable bundle, and the summary has one row per context plus OVERALL
     ceilings = pd.read_csv(tables / "ceilings.csv")
-    assert set(stub["bundle_id"]) == set(ceilings.loc[ceilings["scorable"], "bundle_id"])
+    assert set(stub["bundle_id"]) == set(ceilings.loc[ceilings["scored"] == True, "bundle_id"])
+    assert (ceilings["scored"] == True).sum() < ceilings["scorable"].sum()      # the gate removes the null compartments
     summary = pd.read_csv(tables / "scores_stub_summary.csv")
-    assert summary["context"].iloc[-1] == "OVERALL" and summary.shape[0] == 5
+    assert summary["context"].iloc[-1] == "OVERALL" and summary.shape[0] == 6
 
 
 def test_t1_recovers_the_types(synthetic):
     t1 = pd.read_csv(synthetic["results"] / "tables" / "bench" / "t1_logreg.csv").set_index("held_out")
-    assert set(t1.index) == {"synth_isola", "synth_benayoun", "synth_huang", "synth_mouse_comp"}
+    assert set(t1.index) == {"synth_isola", "synth_benayoun", "synth_huang", "synth_mouse_comp"}   # never the unlabelled one
     assert (t1["macro_f1"] > 0.85).all()
     assert t1.loc["synth_mouse_comp", "role"] == "test_only"
     per_type = pd.read_csv(synthetic["results"] / "tables" / "bench" / "t1_logreg_per_type.csv")

@@ -36,6 +36,17 @@ qc:
     enabled: false                 # scanpy's scrublet when true (needs scikit-image); off in the scaffold
     rate_per_1000: 0.008
   min_cells_per_animal: 50         # an animal with fewer cells after QC is dropped and named
+  # A deposit can hold every droplet, not the called cells (GEO "RAW" tars often do: the Schuh
+  # series arrived as 49 M barcodes). Per sample, `auto` applies the knee rule when there are
+  # more barcodes than a 10x lane yields cells or the median barcode is nearly empty; the rule
+  # is Cell Ranger's older one: the 99th percentile of the top expected_cells barcodes' UMIs,
+  # divided by ten. A dataset entry can set cell_calling: {mode: knee|off, expected_cells: N}
+  # and override any qc threshold under its own `qc:` block.
+  cell_calling:
+    mode: auto
+    max_barcodes_per_sample: 60000
+    min_median_counts: 500
+    expected_cells: 8000
   mito_prefix: {mouse: "mt-", human: "MT-"}
   nuclear_genes: {mouse: [Malat1, Neat1, Meg3], human: [MALAT1, NEAT1, MEG3]}
   ribo_prefix: {mouse: ["Rpl", "Rps"], human: ["RPL", "RPS"]}
@@ -46,6 +57,10 @@ harmonise:
   min_datasets_per_gene: 1         # with `union`, keep a gene seen in at least this many datasets
   unmapped_label: Unassigned       # author labels the crosswalk does not know keep their text and this major type
   drop_unmapped: false             # keep them in the corpus (flagged), out of the label-transfer scoring
+  # a dataset deposited without annotations (label_key null, no labels_file) gets its major type
+  # transferred from the labelled pooled shards (the T1 logistic regression); below this confidence
+  # a cell is Unassigned; crosswalk_status = transferred; T1 never trains or tests on such a dataset
+  transfer_min_confidence: 0.5
   # A dataset with held_out: true in the manifest is written as its own shard
   # (data/corpus/heldout_<name>.h5ad) and never into corpus.h5ad.
 

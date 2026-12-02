@@ -13,6 +13,8 @@ table, so the corpus can be audited dataset by dataset.
 
 from __future__ import annotations
 
+import re
+
 import numpy as np
 import pandas as pd
 import scipy.sparse as sp
@@ -43,6 +45,47 @@ def cell_metrics(adata, species: str, cfg) -> pd.DataFrame:
     return frame
 
 
+def knee_cutoff(counts: np.ndarray, expected_cells: int, min_counts: float) -> float:
+    """Cell Ranger's older rule for a raw (every-droplet) matrix: the 99th percentile of the UMI
+    counts of the top `expected_cells` barcodes, divided by ten; never below min_counts."""
+    counts = np.asarray(counts, dtype=float)
+    if counts.size == 0:
+        return float(min_counts)
+    top = np.sort(counts)[::-1][: max(int(expected_cells), 1)]
+    return float(max(np.percentile(top, 99) / 10.0, min_counts))
+
+
+def call_cells(adata, metrics: pd.DataFrame, q: dict, entry: dict) -> tuple[np.ndarray, list]:
+    """Keep the barcodes that look like cells when a matrix holds every droplet. Mode `auto`
+    triggers per sample when there are more barcodes than any 10x lane yields cells, or the
+    median barcode is nearly empty; `knee` always; `off` never."""
+    spec = dict(q.get("cell_calling") or {})
+    spec.update(entry.get("cell_calling") or {})
+    mode = str(spec.get("mode", "auto"))
+    keep = np.ones(adata.n_obs, dtype=bool)
+    rows = []
+    if mode == "off":
+        return keep, rows
+    samples = adata.obs["gsm_sample"].astype(str).to_numpy() if "gsm_sample" in adata.obs else np.array([entry["name"]] * adata.n_obs)
+    total = metrics["total_counts"].to_numpy()
+    for sample in pd.unique(samples):
+        idx = np.where(samples == sample)[0]
+        counts = total[idx]
+        triggered = mode == "knee" or (
+            len(idx) > int(spec.get("max_barcodes_per_sample", 60000))
+            or float(np.median(counts)) < float(spec.get("min_median_counts", 500)))
+        if not triggered:
+            continue
+        cutoff = knee_cutoff(counts, int(spec.get("expected_cells", 8000)), float(q["min_counts"]))
+        ok = counts >= cutoff
+        keep[idx[~ok]] = False
+        rows.append({"sample": sample, "barcodes": int(len(idx)), "median_counts": float(np.median(counts)),
+                     "cutoff_umis": round(cutoff, 1), "cells_called": int(ok.sum())})
+        print(f"  cell calling {sample}: {len(idx):,} barcodes, median {np.median(counts):.0f} UMIs -> "
+              f"cutoff {cutoff:.0f} UMIs, {int(ok.sum()):,} cells")
+    return keep, rows
+
+
 def infer_modality(metrics: pd.DataFrame, cfg) -> tuple[str, dict]:
     m = cfg["qc"]["modality"]
     tells = {"median_pct_mito": float(np.median(metrics["pct_mito"])),
@@ -67,8 +110,20 @@ def _condition_columns(obs: pd.DataFrame, entry: dict) -> pd.DataFrame:
         cond = pd.Series([str(spec["value"])] * n, index=obs.index)
     elif spec.get("key") and spec["key"] in obs:
         raw = obs[spec["key"]].astype(str).str.strip()
+        patterns = spec.get("patterns") or []
         mapping = {str(k).strip().lower(): v for k, v in (spec.get("map") or {}).items()}
-        if mapping:
+        if patterns:
+            # an ordered list of {pattern, value}: the first regex that matches the raw value wins
+            compiled = [(re.compile(str(p["pattern"]), re.I), str(p["value"])) for p in patterns]
+            lookup = {}
+            for value in raw.unique():
+                lookup[value] = next((v for rx, v in compiled if rx.search(value)), None)
+            cond = raw.map(lookup)
+            unmapped = [v for v, hit in lookup.items() if hit is None]
+            if unmapped:
+                print(f"  !! condition values no pattern matches, kept as given: {unmapped[:10]}")
+            cond = cond.fillna(raw)
+        elif mapping:
             cond = raw.str.lower().map(mapping)
             unmapped = raw[cond.isna()].unique()
             if len(unmapped):
@@ -106,7 +161,26 @@ def apply_schema(adata, entry: dict, modality: str) -> None:
     new["animal"] = (obs[key].astype(str).to_numpy() if key and key in obs else name)
     if key and key not in obs:
         print(f"  !! animal_key {key!r} is not an obs column; the whole dataset counts as one animal")
-    label = entry.get("label_key")
+    if entry.get("animal_regex") and key and key in obs:
+        # several libraries per animal (a 10x run and a plate of oocytes): the animal is what the
+        # regex captures from the sample name (group 1, else the whole match)
+        rx = re.compile(str(entry["animal_regex"]), re.I)
+
+        def _animal(value: str) -> str:
+            m = rx.search(value)
+            return (m.group(1) if m.groups() else m.group(0)) if m else value
+
+        lookup = {v: _animal(v) for v in obs[key].astype(str).unique()}
+        missed = [v for v, a in lookup.items() if a == v]
+        if missed:
+            print(f"  !! animal_regex matched nothing in: {missed[:8]}")
+        new["animal"] = obs[key].astype(str).map(lookup).to_numpy()
+    if entry.get("assay_patterns") and key and key in obs:
+        compiled = [(re.compile(str(p["pattern"]), re.I), str(p["value"])) for p in entry["assay_patterns"]]
+        lookup = {v: next((a for rx, a in compiled if rx.search(v)), entry.get("assay") or "unknown")
+                  for v in obs[key].astype(str).unique()}
+        new["assay"] = obs[key].astype(str).map(lookup).to_numpy()
+    label = entry.get("label_key") or (entry.get("labels_file") or {}).get("label_col")   # a side table's column counts
     new["author_label"] = (obs[label].astype(str).to_numpy() if label and label in obs else "unlabelled")
     if label and label not in obs:
         print(f"  !! label_key {label!r} is not an obs column; author_label = 'unlabelled'")
@@ -122,13 +196,71 @@ def apply_schema(adata, entry: dict, modality: str) -> None:
     adata.obs = new[SCHEMA + [c for c in new.columns if c.startswith("orig_")]]
 
 
+def _attach_labels_file(adata, entry: dict, cfg) -> None:
+    """Author labels deposited as a separate table (GEO 'cell_info' files): joined on the
+    cell names, with and without the per-sample prefix the GEO reader adds."""
+    spec = entry.get("labels_file")
+    if not spec:
+        return
+    path = dataset_path(cfg, {"path": spec["path"]})
+    if not path.exists():
+        print(f"  !! labels_file {path} is missing; author_label = 'unlabelled'")
+        return
+    sep = spec.get("sep") or ("\t" if ".tsv" in path.name or ".txt" in path.name else ",")
+    table = pd.read_csv(path, sep=sep, index_col=spec.get("index_col", 0), dtype=str)
+    table.index = table.index.astype(str)
+    col = spec.get("label_col")
+    if col not in table:
+        print(f"  !! labels_file: column {col!r} not in {list(table.columns)[:12]}; author_label = 'unlabelled'")
+        return
+    names = pd.Index(adata.obs_names.astype(str))
+    hit = table[col].reindex(names)
+    rate = float(hit.notna().mean())
+    if rate < 0.5 and "gsm_sample" in adata.obs:
+        bare = pd.Index([n.split("_", 1)[1] if "_" in n else n for n in names])
+        alt = table[col].reindex(bare)
+        if alt.notna().mean() > rate:
+            hit, rate = pd.Series(alt.to_numpy(), index=names), float(alt.notna().mean())
+    adata.obs[col] = hit.fillna("unlabelled").to_numpy()
+    print(f"  labels_file {path.name}: {rate:.1%} of cells matched on column {col!r}")
+    if rate < 0.5:
+        print("  !! fewer than half the cells matched: check the barcode format of the table against obs_names")
+    for extra in spec.get("copy_columns") or []:
+        if extra in table:
+            adata.obs[extra] = table[extra].reindex(names).to_numpy()
+
+
+def gene_name_diagnostics(adata, species: str, q: dict) -> dict:
+    names = pd.Index(adata.var_names.astype(str))
+    mito = int(names.str.startswith(q["mito_prefix"].get(species, "mt-")).sum())
+    nuclear = int(names.isin(q["nuclear_genes"].get(species, [])).sum())
+    ribo = int(sum(names.str.startswith(p).sum() for p in q["ribo_prefix"].get(species, [])))
+    ensembl = float(names.str.match(r"^ENS[A-Z]*G\d+").mean())
+    out = {"mito_genes_matched": mito, "nuclear_genes_matched": nuclear, "ribo_genes_matched": ribo,
+           "share_ensembl_ids": round(ensembl, 3), "first_genes": list(names[:5])}
+    print(f"  gene names: first {out['first_genes']}; mito matched {mito}, ribosomal {ribo}, nuclear {nuclear}")
+    if mito == 0 or ribo == 0:
+        print("  !! no mitochondrial or ribosomal genes matched by name: the var_names may be Ensembl ids or another "
+              "case; set gene_key in the manifest, or the mito cap and the modality tells do nothing here")
+    return out
+
+
 def qc_one(cfg, entry: dict):
-    q = cfg["qc"]
+    q = {**cfg["qc"], **(entry.get("qc") or {})}          # a dataset may override the thresholds
     name = entry["name"]
     species = entry.get("species", "mouse")
-    adata = standardise(read_counts(dataset_path(cfg, entry)), gene_key=entry.get("gene_key"), dataset=name)
-    print(f"  read {adata.n_obs:,} cells x {adata.n_vars:,} genes")
+    raw = read_counts(dataset_path(cfg, entry), entry.get("read"))
+    _attach_labels_file(raw, entry, cfg)
+    print(f"  obs columns: {list(raw.obs.columns)[:20]}")
+    adata = standardise(raw, gene_key=entry.get("gene_key"), dataset=name)
+    print(f"  read {adata.n_obs:,} barcodes x {adata.n_vars:,} genes")
+    diagnostics = gene_name_diagnostics(adata, species, q)
     metrics = cell_metrics(adata, species, cfg)
+    called, calling_rows = call_cells(adata, metrics, q, entry)
+    if calling_rows:
+        adata = adata[called].copy()
+        metrics = metrics[called]
+        print(f"  cell calling kept {adata.n_obs:,} barcodes as cells")
     modality = entry.get("suspension_type")
     inferred, tells = infer_modality(metrics, cfg)
     if modality not in ("cell", "nucleus"):
@@ -156,6 +288,9 @@ def qc_one(cfg, entry: dict):
                       "removed": before - int(keep.sum())})
 
     obs = adata.obs
+    if calling_rows:
+        steps.append({"step": "cell calling (knee, raw matrix)", "cells_before": int(sum(r["barcodes"] for r in calling_rows)),
+                      "cells_after": adata.n_obs, "removed": int(sum(r["barcodes"] for r in calling_rows)) - adata.n_obs})
     step(f"min_counts >= {q['min_counts']}", obs["total_counts"].to_numpy() >= q["min_counts"])
     step(f"min_genes >= {q['min_genes']}", obs["n_genes"].to_numpy() >= q["min_genes"])
     step(f"max_genes <= {q['max_genes']}", obs["n_genes"].to_numpy() <= q["max_genes"])
@@ -184,7 +319,8 @@ def qc_one(cfg, entry: dict):
 
     adata = adata[keep].copy()
     import json
-    adata.uns["qc"] = {"modality": modality, "tells": tells, "steps_json": json.dumps(steps)}
+    adata.uns["qc"] = {"modality": modality, "tells": tells, "steps_json": json.dumps(steps),
+                       "gene_names_json": json.dumps(diagnostics), "cell_calling_json": json.dumps(calling_rows)}
     return adata, pd.DataFrame(steps), tells
 
 
@@ -207,11 +343,16 @@ def _doublets(adata, keep, spec, seed) -> np.ndarray:
 
 
 def run(cfg, dataset: str | None = None):
+    import json
+
     write_provenance(cfg, "qc", extra={"dataset": dataset})
     tables = tables_dir(cfg, "qc")
     summary = []
     for entry in datasets(cfg, names=[dataset] if dataset else None):
         print(f"== {entry['name']}")
+        if not dataset_path(cfg, entry).exists():
+            print(f"  !! {dataset_path(cfg, entry)} is not on disk; skipped (run `ovary-fm fetch --dataset {entry['name']}`)")
+            continue
         adata, dropoff, tells = qc_one(cfg, entry)
         dropoff.to_csv(tables / f"{entry['name']}_dropoff.csv", index=False)
         out = qc_shard_path(cfg, entry["name"])
@@ -226,6 +367,8 @@ def run(cfg, dataset: str | None = None):
                         "n_author_labels": int(obs["author_label"].nunique()),
                         "median_counts": float(obs["total_counts"].median()) if len(obs) else np.nan,
                         "median_genes": float(obs["n_genes"].median()) if len(obs) else np.nan,
+                        "cell_calling": "knee" if adata.uns["qc"].get("cell_calling_json", "[]") != "[]" else "none",
+                        "mito_genes_matched": json.loads(adata.uns["qc"]["gene_names_json"])["mito_genes_matched"],
                         **{f"tell_{k}": round(v, 4) for k, v in tells.items()},
                         "held_out": bool(entry.get("held_out", False)), "shard": str(out)})
         print(f"  {adata.n_obs:,} cells kept -> {out}")

@@ -18,11 +18,17 @@
 #
 # Idempotent. Overrides: ENV_NAME, CONDA_ROOT=/data/$USER/conda, CONDA_INSTALL.
 # =============================================================================
+# CRLF guard: a checkout made on Windows (core.autocrlf=true) arrives with \r line
+# endings and bash dies at `set -euo pipefail` with "set: pipefail\r: invalid option
+# name". Re-run this script's text with the \r stripped; the permanent fix is
+# `sed -i 's/\r$//' biowulf/*.sh` (the .gitattributes keeps fresh clones LF).
+if [[ -z "${OVFM_CRLF_CLEANED:-}" ]] && grep -q $'\r' "$0" 2>/dev/null; then echo ">> $0 has CRLF line endings; running a cleaned copy (fix: sed -i 's/\r$//' biowulf/*.sh)" >&2; OVFM_CRLF_CLEANED=1 exec bash -c "$(tr -d '\r' < "$0")" "$0" "$@"; fi  # must stay one line ending in a comment
 set -euo pipefail
+: "${USER:=$(id -un)}"   # /data/$USER paths below; a bare shell may not export USER
 
 ENV_NAME="${ENV_NAME:-ovary_fm}"
 CONDA_ROOT="${CONDA_ROOT:-/data/${USER}/conda}"
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
 WITH_ARC=0; TRAIN=(); FM=()
 while [[ $# -gt 0 ]]; do
@@ -81,9 +87,35 @@ build_env() {   # name yml
     fi
 }
 
+# Arm A needs the dev clones: pretraining lives in the scPRINT-2 repo, not
+# in the PyPI package (their README). Editable installs into the env.
+SRC_ROOT="${SRC_ROOT:-/data/${USER}/ovary_fm/src}"
+scprint2_dev_clone() {
+    mkdir -p "${SRC_ROOT}"
+    local repo
+    for repo in cantinilab/scPRINT-2 jkobject/scDataLoader cantinilab/GRnnData jkobject/benGRN; do
+        local name="${repo#*/}"
+        if [[ -d "${SRC_ROOT}/${name}/.git" ]]; then
+            (cd "${SRC_ROOT}/${name}" && git pull --ff-only) || true
+        else
+            git clone --depth 1 "https://github.com/${repo}" "${SRC_ROOT}/${name}"
+        fi
+    done
+    set +u; conda activate ovary_fm_scprint2; set -u
+    python -m pip install -e "${SRC_ROOT}/scPRINT-2[dev]" -e "${SRC_ROOT}/scDataLoader[dev]" \
+        -e "${SRC_ROOT}/GRnnData[dev]" -e "${SRC_ROOT}/benGRN[dev]"
+    set +u; conda deactivate; set -u
+    cat <<MSG
+>> scPRINT-2 dev clones under ${SRC_ROOT}. Once, in the ovary_fm_scprint2 env:
+>>     lamin init --storage /data/${USER}/ovary_fm/lamin --name ovary_fm --modules bionty
+>>     scprint2 easy_setup
+>>     hf download jkobject/scPRINT small-v2.ckpt --local-dir \${HF_HOME}/scprint
+MSG
+}
+
 build_env "${ENV_NAME}" "${REPO_ROOT}/environment.yml"
 set +u; conda activate "${ENV_NAME}"; set -u
-python -m pip install -e "${REPO_ROOT}"
+python -m pip install -e "${REPO_ROOT}[census]"      # the Census API (Isola 2024) is an extra of the package
 python -c "import ovary_fm, scanpy; print('ovary_fm', ovary_fm.__version__, 'scanpy', scanpy.__version__)"
 set +u; conda deactivate; set -u
 
@@ -91,7 +123,8 @@ set +u; conda deactivate; set -u
 for t in "${TRAIN[@]:-}"; do
     [[ -z "${t}" ]] && continue
     case "${t}" in
-        scprint2) build_env ovary_fm_scprint2 "${REPO_ROOT}/environment-train-scprint2.yml" ;;
+        scprint2) build_env ovary_fm_scprint2 "${REPO_ROOT}/environment-train-scprint2.yml"
+                  scprint2_dev_clone ;;
         tahoe)    build_env ovary_fm_tahoe "${REPO_ROOT}/environment-train-tahoe.yml" ;;
         scvi)     build_env ovary_fm_scvi "${REPO_ROOT}/environment-scvi.yml" ;;
         *) echo "!! --train ${t}: scprint2 | tahoe | scvi" >&2; exit 1 ;;

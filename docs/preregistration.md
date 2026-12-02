@@ -20,10 +20,17 @@ disagree, this file wins and the yaml is fixed.
 | H3 | At ovary scale (0.2-2 M cells) model performance saturates early | a flat data-size curve past 200 K cells | a gain ≥ 0.01 per primary metric between 200 K and 1 M cells |
 | H4 | Adding human ovary data to pretraining does not help mouse tasks at matched compute | mouse-only ≥ mouse + human | mouse + human beats mouse-only by ≥ 0.02 |
 | H5 | A spatial head over the transcript model does not beat cell2location/RCTD + BANKSY on Visium HD | no gain on the segmented-cell arbiter or on the McKey domains | a gain ≥ 0.05 |
+| H6 | A transition model conditioned on elapsed time (Δt) and trained with a multi-step consistency loss predicts a held-out **intermediate** time point of a time-course family better than nearest-time-point retrieval (b1) | higher context score on the interpolation contexts | KR6 margins not met on ≥ 2 interpolation contexts |
 
 H1 is expected to fail (the September 2026 memo and the 2026 benchmarks say
 so); it is kept because its failure is the result that licenses dropping
 the "ovary embedding" claim. H2 is the hypothesis the project exists for.
+H6 (added 2026-11-19) is what separates a one-step conditional simulator
+from a world model that can be rolled forward in time; its interpolation
+contexts are the time-course families with ≥ 3 time points (ovulation:
+hCG 0/3/4/6/9/12 h across datasets; chemotherapy: sham/3 d/21 d; VCD:
+vehicle/30 d/90 d), with the middle point(s) held out and b1 defined as the
+nearest measured time point's delta.
 
 ## 2. Data
 
@@ -72,17 +79,37 @@ freeze is dropped, not replaced):
 | Context | Dataset | Family | Control | Perturbed |
 | --- | --- | --- | --- | --- |
 | isola_ageing | isola2024 | ageing | age_3mo | age_9mo |
-| huang_ovulation | huang2025 | ovulation | hcg_0h | hcg_4h, hcg_12h |
-| morris_cycle | morris2022 | cycle | diestrus | proestrus, estrus, metestrus, hcg_8h |
+| wang_suh_ageing | wang_suh_estropause (GSE267729) | ageing | young | peri_regular, peri_irregular, post_estropausal |
+| gaylord_ageing | gaylord2025_mouse (GSE290742) | ageing | young | aged |
+| huang_ovulation | huang2025 (GSE294534) | ovulation | hcg_0h | hcg_4h, hcg_12h |
+| schuh_ovulation_invivo | schuh2024_ovulation (GSE255274) | ovulation | invivo_hcg_0h | invivo 3, 6, 9, 12 h |
+| schuh_ovulation_invitro | schuh2024_ovulation (GSE255274) | ovulation | invitro_hcg_0h | invitro 3, 6, 9, 12 h |
+| morris_cycle | morris2022 (OSF 924fz, inDrop) | cycle | diestrus | proestrus, estrus, metestrus, pp10_lactating, pp10_nonlactating |
 | mouse_comp_surgery (own, held out) | mouse_comp_30d | surgery | sham | ooph_30d |
 
 Contexts added before the freeze (section 10 lists them) follow the same
-template; the planned additions are the ex vivo ovulation series, the
-Wang/Suh estropausal cohort, the VCD subset and the knockout datasets.
+template; the planned additions are the VCD subset, the Galligos 2026
+cohort and the knockout datasets. Datasets deposited without annotations
+(Wang/Suh, Schuh) carry major types transferred from the labelled
+datasets; the transfer is the T1 logistic regression at confidence
+≥ 0.5, and those datasets are never T1 train or test sets.
 
-**Compartments**: the eight major types. A bundle is scorable only when
+**Compartments**: the eight major types. A bundle is built only when
 both groups have ≥ 50 cells (`min_cells_hard`); the target is Arc's 400.
-Bundles below the gate are listed, not scored.
+Each group is capped at 1,000 cells (`max_cells_per_group`), drawn in
+proportion to each animal's share with a fixed seed, so the DE test has
+the same power in every bundle: on the first real run, groups of
+130,000 cells made every gene significant and put the replicate's
+fold-change error above 1. Arc fixes 400 cells per perturbation for the
+same reason. The uncapped sizes stay in the ceilings table.
+A built bundle is **scored** only when ≥ 5 real DE genes remain after
+the exclusions (`min_de_genes_to_score`): a compartment that does not
+respond cannot tell models apart, and the empty-set conventions (Jaccard
+of two empty sets = 1, a zero delta's PDS = 0.5) would otherwise make the
+control copy look perfect there. Bundles below either gate are listed
+in the ceilings table with their reason; only scored bundles enter the
+context score and the PDS pools, and PDS itself is reported only when
+its pool holds ≥ 5 scored bundles (`pds.min_pool`).
 
 **Members** (six; the `lite` implementation in
 `ovary_fm/bench/metrics.py` follows the published `vcc2026`
@@ -104,25 +131,34 @@ on arithmetic means (ε = 10⁻⁹), Benjamini-Hochberg within the bundle at
 0.05; the real control is the comparison group for both the prediction
 and the real cells.
 
-**Rescaling.** Every member: s = (u − b) / (r − b). b is the baseline, r
-the replicate. The expression member is clamped to [0, 1], the NMAE member
-floored at −6, nothing else is clipped. Bundle score = mean of the
-available members; context score = mean of its bundles; overall = mean
-over contexts.
+**Rescaling.** Every member: s = (u − b0) / (r − b0). b0 is the control
+cells copied (no effect), r the replicate. The expression member is
+clamped to [0, 1], the NMAE member floored at −6, nothing else is
+clipped. Bundle score = mean of the available members; context score =
+mean of its scored bundles; overall = mean over contexts. The scale is
+anchored on b0, not on the transfer baseline, because wherever the
+transfer already sits near the ceiling the denominator r − b1 collapses
+and the scores explode (seen on the first synthetic run); Arc anchors on
+a near-null baseline for the same reason.
 
-**Baselines.** b0 = the control cells copied. b1 = retrieval and
-transfer: the per-gene fold change of the same condition family in other
-datasets (the nearest time point when both carry one; the source's
-significant genes only, 1.0 elsewhere; geometric mean over sources),
-applied to this context's control cells and Poisson-resampled. s is
-computed against b1 wherever a source exists, else against b0; both are
-reported. A model must beat b1 where b1 exists.
+**Baselines.** b0 = the control cells copied: 0 on every member by
+construction. b1 = retrieval and transfer: the per-gene fold change of
+the same condition family in other datasets (the nearest time point when
+both carry one; the source's significant genes only, 1.0 elsewhere;
+geometric mean over sources), applied to this context's control cells
+and Poisson-resampled. b1 is scored exactly like a model and its row is
+the bar: where b1 exists a model must exceed b1's score, where it does
+not a model must exceed 0.
 
 **Replicate.** The real perturbed cells are split into two halves five
 times (seeds 0-4); the halves follow animals whenever a group has ≥ 2
 animals, otherwise cells, and the ceilings table says which. Half A is
 scored as a submission against half B with each half's own control cells;
-r is the mean over seeds and its spread is reported.
+r is the mean over seeds and its spread is reported. For the expression
+member the half-vs-half error is divided by 4 (it is the sum of two
+half-depth variances, each twice the full group's), so r is the
+noiseless full-depth floor; the DE members keep the half-depth value,
+which is conservative.
 
 **Excluded genes** (removed from every member; frozen lists):
 
@@ -148,11 +184,16 @@ extension is logged.
 | C | scVI then scANVI on the corpus (the primary baseline), plus a masked-autoencoder MLP | 20 A100-hours |
 | Z | zero-shot scPRINT-2, UCE, TranscriptFormer through `ovary-fm fm` | inference |
 
-For T3 the condition head is a conditional count decoder on (control-set
-embedding, condition token) with control-matched dispersion in the
-sampling step; a set-attention transition module is the second design
-and is tried only if the first beats b1. Seeds: 0, 1, 2 for every arm;
-tables report the mean and the range.
+For T3 the condition head is an in-context set model (revised
+2026-11-19; §10): a set encoder over the context's control cells (the
+query), a condition prompt that is either a learned token for an in-corpus
+family or the set embedding of cells carrying the condition from another
+source, an elapsed-time input Δt, a set-attention transition module, and a
+negative-binomial count decoder with control-matched dispersion in the
+sampling step. Training order within arm B′: token prompts; cell prompts;
+Δt with the multi-step consistency loss. The earlier "decoder on a
+condition token" is the token-only configuration of the same model. Seeds:
+0, 1, 2 for every arm; tables report the mean and the range.
 
 ## 6. Decision rules
 
@@ -161,10 +202,11 @@ tables report the mean and the range.
 | G0 corpus | `tables/harmonise/manifest.csv` | ≥ 0.75 M curated mouse cells with raw counts and condition metadata; crosswalk coverage ≥ 90 % at the major level | publish the inventory; stop |
 | G1 benchmark | `tables/bench/ceilings.csv` | ≥ 5 T3 contexts with a computable r and ≥ 2 scorable compartments each | T3 becomes descriptive; T1 carries the benchmark |
 | KR1 embedding | `tables/bench/t1_*.csv` | the model beats scANVI on macro-F1 by ≥ 0.02 **and** on rare-type F1 by ≥ 0.05 on ≥ 2 of 3 held-out mouse atlases, and mixes datasets no worse than Harmony on the observed/expected table | the embedding claim is dropped |
-| KR2 condition effect | `tables/bench/scores_*_summary.csv` | the model's context score (against b1) exceeds the best baseline's by ≥ 0.05 with ≥ 4 of 6 members > 0, on ≥ 2 held-out contexts | the model is a negative result; corpus, crosswalk, benchmark and ceilings are the paper |
+| KR2 condition effect | `tables/bench/scores_*_summary.csv` | the model's context score exceeds b1's (or 0 where no b1 exists) by ≥ 0.05 and the model exceeds that baseline on ≥ 4 of 6 members, on ≥ 2 held-out contexts | the model is a negative result; corpus, crosswalk, benchmark and ceilings are the paper |
 | KR3 scale | the data-size ablation | the primary metrics change by ≥ 0.01 between 200 K and 1 M cells | corpus growth stops; the flat curve is reported |
 | KR4 species | the species ablation | mouse + human beats mouse-only on mouse tasks by ≥ 0.02 at matched compute | mouse-only is the released model |
 | KR5 spatial | the spatial arm | ≥ 0.05 gain on the arbiter or the McKey domains over cell2location/RCTD + BANKSY | spatial arm dropped |
+| KR6 time | `tables/bench/scores_*_summary.csv`, interpolation contexts | the Δt-conditioned model's context score (against nearest-time-point b1) exceeds it by ≥ 0.05 with ≥ 4 of 6 members > 0, on ≥ 2 interpolation contexts | the model is reported as a one-step conditional simulator; Δt conditioning is kept only if it does not hurt KR2 |
 
 "Beats" means the mean over three seeds exceeds the comparator's by the
 margin; no significance test is attached to 2 vs 2 animals or to three
@@ -201,3 +243,11 @@ scANVI rows, the data-size and species curves, and every deviation.
 | Date | Section | Change | Reason | Scores seen before the change? |
 | --- | --- | --- | --- | --- |
 | 2026-11-04 | all | file created as a draft | — | no |
+| 2026-11-18 | §4 contexts | added, from the literature sweep in `plan_update_2026-11-18.md` §2.4: `benayoun_vcd_{3mo,10mo}_{30d,90d}` (chemical_menopause), `benayoun_foxl2_{4mo,9mo}` (genotype; `Foxl2` excluded), `benayoun_ageing_20mo` (ageing), `chemo_poi` (new family `chemotherapy`: busulfan + cyclophosphamide, 3 d and 21 d), `dhea_pcos` (drug) | the datasets exist and were not known on 2026-11-04; the file is still a draft | no (no real data scored yet) |
+| 2026-11-19 | §1, §5, §6 | H6 / KR6 added (Δt-conditioned transition, multi-step consistency, held-out intermediate time points, margin 0.05); §5 rewritten to describe the one model with its three prompt configurations | the corpus now has five time-course families; a time-rollable model is the stated goal (plan_update §2.5) | no |
+| 2026-11-18 | §5 arms | the T3 condition head is the in-context set model (query = control cells, prompt = condition token **or** condition cells) as the first design, not the second; a condition token is the degenerate prompt. Arc Stack (zero-shot, mouse via orthologs) joins arm Z. Arm A (scPRINT-2 continued pretraining) and the spatial arm (H5 / KR5) are deferred past 2027-05 and are not trained before the freeze | Stack (Jan 2026) showed in-context condition transfer works and is trainable; GPL/licence and the intern deadline for arm A and the spatial arm | no |
+| 2026-11-05 | §4 | groups capped at 1,000 cells per bundle, drawn per animal; raw-droplet deposits get knee cell calling in qc; `cumulus` added to the crosswalk | the first real bench run (4 datasets, 45 bundles): the Schuh deposit held every droplet (49 M barcodes, median 309 UMIs), 130,000-cell groups made 5,000-9,000 genes significant with replicate NMAE > 1, and Huang's two cumulus clusters (3,718 cells) were unmapped | yes, synthetic and the first real ceilings; no model scores |
+| 2026-11-04 | §4 | morris_cycle: the deposit is OSF project 924fz (inDrop; cycling, four estrous stages, two post-partum states), not GEO; the hcg_8h arm the memo listed is not in the deposit's description and leaves the context; the two post-partum states enter | the OSF record was read | no |
+| 2026-11-04 | §4 | contexts added from the GEO records read that day: wang_suh_ageing (GSE267729), gaylord_ageing (GSE290742), schuh_ovulation_invivo and _invitro (GSE255274); morris_cycle's accession marked as unconfirmed (GSE192722 is a different study) | the records became readable; both families now have a second dataset, so b1 exists | no |
+| 2026-11-04 | §4, §6 | the scale is anchored on b0; b1 is scored as a model and is the bar; the expression replicate is corrected to full depth (÷ 4) | anchoring on b1 made the denominator collapse where the transfer sits near the ceiling (b0 at −34 on one member of the synthetic run); the half-depth expression replicate was noisier than the control copy on small effects | synthetic scores only |
+| 2026-11-04 | §4 | signal gate added (≥ 5 real DE genes after exclusions to score a bundle); PDS requires a pool of ≥ 5 scored bundles | the first synthetic run on Biowulf showed null compartments dominating the aggregate through the empty-set conventions and two-bundle PDS pools | synthetic scores only |

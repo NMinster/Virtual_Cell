@@ -14,6 +14,8 @@
 
 from __future__ import annotations
 
+import re
+
 import numpy as np
 import pandas as pd
 import scipy.sparse as sp
@@ -26,15 +28,29 @@ def _norm(label) -> str:
     return str(label).strip().lower()
 
 
+_STEM_SUFFIX = re.compile(r"(?:[\s_.-]*(?:cells?|cluster)|[\s_.-]*\d+[a-z]?|[\s_.-]+)+$", re.I)
+
+
+def label_stem(label: str) -> str:
+    """'Granulosa 3' -> 'granulosa', 'Theca_00' -> 'theca', 'Luteal Cells' -> 'luteal', 'GC_1' -> 'gc'."""
+    return _STEM_SUFFIX.sub("", _norm(label)).strip()
+
+
 def crosswalk_lookup(cw: dict, dataset: str, label: str) -> dict:
-    """One author label -> {major, fine, cl_id, cl_label, status}."""
+    """One author label -> {major, fine, cl_id, cl_label, status}: the dataset block, the
+    global map, then both again with the label's trailing number / suffix removed."""
     key = _norm(label)
     per_dataset = {_norm(k): v for k, v in (cw.get("datasets", {}).get(dataset) or {}).items()}
     global_map = {_norm(k): v for k, v in (cw.get("global") or {}).items()}
+    stem = label_stem(label)
     if key in per_dataset:
         entry, status = per_dataset[key], "mapped_dataset"
     elif key in global_map:
         entry, status = global_map[key], "mapped_global"
+    elif stem and stem != key and stem in per_dataset:
+        entry, status = per_dataset[stem], "mapped_stem"
+    elif stem and stem != key and stem in global_map:
+        entry, status = global_map[stem], "mapped_stem"
     else:
         return {"major": cw.get("unmapped_label", "Unassigned"), "fine": None, "cl_id": None,
                 "cl_label": None, "status": "unmapped"}
@@ -103,6 +119,50 @@ def reindex_genes(adata, genes: pd.Index):
     return new
 
 
+def transfer_labels(cfg, shards: dict, manifest: list) -> list:
+    """Returns the names of the datasets whose labels were transferred."""
+    import anndata as ad
+
+    from .bench.t1 import _fit_predict, _subsample  # noqa: F401
+
+    unlabelled = [n for n, (a, _) in shards.items() if (a.obs["author_label"].astype(str) == "unlabelled").all()]
+    if not unlabelled:
+        return []
+    labelled = [a for n, (a, held) in shards.items() if n not in unlabelled and not held
+                and (a.obs["crosswalk_status"].astype(str) != "unmapped").any()]
+    if not labelled:
+        print(f"  !! {unlabelled}: no labelled dataset to transfer from; they stay Unassigned")
+        return []
+    genes = None
+    for a in labelled:
+        genes = pd.Index(a.var_names.astype(str)) if genes is None else genes.intersection(a.var_names.astype(str))
+    train = ad.concat([a[:, genes].copy() for a in labelled], join="inner", index_unique=None)
+    train = train[train.obs["crosswalk_status"].astype(str) != "unmapped"].copy()
+    t1cfg = dict(cfg["benchmark"]["t1"])
+    min_conf = float(cfg["harmonise"].get("transfer_min_confidence", 0.5))
+    for name in unlabelled:
+        a, held = shards[name]
+        common = genes.intersection(a.var_names.astype(str))
+        test = a[:, common].copy()
+        tr = train[:, common].copy()
+        pred, conf = _fit_predict(tr, test, t1cfg, int(cfg.get("random_state", 0)), None, return_confidence=True)
+        pred = np.where(conf >= min_conf, pred, cfg["harmonise"].get("unmapped_label", "Unassigned"))
+        a.obs["major_type"] = pd.Series(pred, index=a.obs_names).astype(str).to_numpy()
+        a.obs["transfer_confidence"] = conf
+        a.obs["crosswalk_status"] = np.where(conf >= min_conf, "transferred", "transferred_low_confidence")
+        terms = cfg["crosswalk"].get("cl_terms", {}).get("major", {})
+        a.obs["cl_id"] = [str((terms.get(m) or {}).get("cl_id") or "") for m in a.obs["major_type"]]
+        a.obs["cl_label"] = [str((terms.get(m) or {}).get("cl_label") or "") for m in a.obs["major_type"]]
+        share = float((conf >= min_conf).mean())
+        print(f"  {name}: labels transferred from {[x.obs['dataset'].iloc[0] for x in labelled]}; "
+              f"{share:.1%} of cells at confidence >= {min_conf}")
+        for row in manifest:
+            if row["dataset"] == name:
+                row["crosswalk_coverage"] = round(share, 4)
+                row["labels"] = "transferred"
+    return unlabelled
+
+
 def run(cfg):
     write_provenance(cfg, "harmonise")
     h = cfg["harmonise"]
@@ -137,6 +197,16 @@ def run(cfg):
               f"{int((table['crosswalk_status'] == 'unmapped').sum())} unmapped label(s)")
     if not shards:
         raise FileNotFoundError("no QC shards found; run `ovary-fm qc` first")
+
+    # datasets deposited without annotations get their major type transferred from the
+    # labelled, pooled shards (logistic regression on the training set's variable genes, the
+    # T1 baseline); crosswalk_status = transferred, author_label stays 'unlabelled', and T1
+    # never trains or tests on them
+    transferred = transfer_labels(cfg, shards, manifest)
+    for frame in review:
+        hit = frame["dataset"].isin(transferred)
+        frame.loc[hit, "crosswalk_status"] = "transferred"
+        frame.loc[hit, "major_type"] = "(per cell, from the labelled datasets)"
 
     pooled = [a for a, held in shards.values() if not held]
     if not pooled:

@@ -3,26 +3,33 @@
 # ---------------------------------------------------------------------
 # One entry per dataset. `fetch` downloads what `source` says into
 # data/raw/<name>/ (a cellxgene_collection source goes through the Census
-# API; a url source is a plain download through the proxy; local is read
-# in place; scbasecount is an h5ad in the Arc bucket, see
-# scripts/scbasecount_metadata.py). `qc` reads `path` (an .h5ad, a 10x
-# .h5, an mtx folder or a csv count matrix; a Seurat .rds is converted
-# first with R/rds_to_mtx.R) and writes data/corpus/qc/<name>.h5ad with
-# the obs schema in docs/project_plan.md section 4.2.
+# API; a url source is a plain download through the proxy, unpacked when
+# it is a tar or a .gz object; local is read in place; scbasecount is an
+# h5ad in the Arc bucket). `qc` reads `path`: an .h5ad, a 10x .h5, a
+# folder with one matrix, a folder with GEO's per-sample matrices
+# (<GSM>_<title>_matrix.mtx.gz + barcodes + features, or per-sample .h5),
+# a csv count matrix, or an mtx folder written by R/rds_to_mtx.R from a
+# Seurat .rds. It writes data/corpus/qc/<name>.h5ad with the obs schema.
 #
 # Fields:
 #   enabled          only enabled datasets are fetched, QC'd and pooled
 #   tier             A curated atlas or condition study; B scBaseCount; C human; D other species
 #   suspension_type  cell | nucleus | null (inferred from the tells in qc)
-#   label_key        obs column with the authors' labels (the crosswalk maps it)
-#   animal_key       obs column naming the animal (the replicate unit); null = one animal per file
-#   condition        key: obs column; map: raw value -> condition name; family; control;
-#                    time_h / age_days per condition (optional); value: a constant when there is no column
+#   label_key        obs column with the authors' labels (the crosswalk maps it); null = none
+#   labels_file      a side table of labels (GEO cell_info): {path, index_col, label_col}
+#                    with no label_key and no labels_file, `harmonise` TRANSFERS the major
+#                    type from the labelled datasets (crosswalk_status = transferred)
+#   animal_key       obs column naming the animal; `gsm_sample` is the per-sample prefix the
+#                    GEO reader adds (one library = one animal unless the metadata says more)
+#   condition        key: obs column; map: raw value -> condition, or patterns: an ordered
+#                    list of {pattern (regex, case-insensitive), value}, first match wins;
+#                    family; control; time_h / age_days per condition
 #   held_out         never pooled into corpus.h5ad; written as its own shard (the own data)
-#   status           ready | fill_in: what still has to be filled from the download
+#   status           ready | fill_in: what still has to be filled after the download
+#                    (`ovary-fm inspect` lists the gsm_sample values the patterns must match;
+#                    `qc` prints the obs columns)
 #
-# Counts marked † are from the research memo's search snippets and are
-# confirmed on download (docs/first_results_checklist.md, step 4).
+# GEO records read on 2026-11-04 (docs/first_results_checklist.md step 2).
 # =====================================================================
 datasets:
 
@@ -59,112 +66,275 @@ datasets:
     tier: A
     species: mouse
     suspension_type: cell
-    assay: "10x"
+    assay: inDrops                 # the eLife reviews call the deposit "the combined inDROP scRNA-seq dataset"; confirm from the CSV
     strain: null
     sex: female
     source:
       type: url
-      accession: GSE192722
-      urls: []                     # fill from https://ftp.ncbi.nlm.nih.gov/geo/series/GSE192nnn/GSE192722/suppl/ (checklist step 3)
-    path: data/raw/morris2022      # the folder the files land in; qc reads an h5ad / mtx / csv inside it
-    label_key: Level1              # Level0 (six types) or Level1 (follicle and corpus luteum states)
+      accession: OSF:924fz         # NOT GSE192722: that series is Lustgarten Guahmich 2023 (human theca, Comms Biol). Checked 2026-11-19.
+      urls:                        # the OSF file list (2026-11-19): one zip, 301,769,964 bytes; fetch unpacks it into path/
+        - {url: "https://osf.io/download/dsf4r/", name: musCyclingOvaryData.zip}
+      alt: "Broad Single Cell Portal SCP1914 (login required); Mouse_Compensatory's cell2location reference is a 28,014-cell processed copy"
+    path: data/raw/morris2022      # the folder: musMaryData.csv (genes x barcodes, 25,289 x 403,424, 20 GB, unfiltered inDrops) + a *meta* table
+    read:                          # how the csv is read (ovary_fm.io.read_counts)
+      csv_chunk_rows: 512
+      csv_min_counts: 1000         # the authors kept 1,000-20,000 UMI; 403 K barcodes are mostly empty droplets
+      unmangle_r_names: true       # "X0610006L08Rik" -> "0610006L08Rik", "mt.Nd6" -> "mt-Nd6"
+      barcode_regex: '^mary_(?P<library>\d+)_(?P<sample>[^_]+)_\d+$'   # mary_34557529_1.1-1A_000001 -> library, sample
+    label_key: Level1              # from the SCP1914 metadata table once it sits in the folder (Level0 six types / Level1 states)
     gene_key: null
-    animal_key: null               # fill in: the per-mouse column once the object is read
+    animal_key: sample             # the inDrops sample code (1.1-1A, 4.1-4D, ...); confirm one sample = one mouse from the metadata
     condition:
-      key: stage                   # fill in: the column with proestrus / estrus / metestrus / diestrus / PMSG-hCG 8 h / lactation
+      key: stage                   # from the SCP1914 metadata table; the csv itself carries no stage. Until the table is in the folder, qc runs with condition unset
       map: {proestrus: proestrus, estrus: estrus, metestrus: metestrus, diestrus: diestrus,
             "pmsg_hcg_8h": hcg_8h, lactating: lactating}
       family: cycle
       control: diestrus
       time_h: {hcg_8h: 8}
-    status: fill_in
-    notes: "Morris, Meinsohn et al. 2022, eLife 11:e77239, the cycling adult ovary (Pépin lab). >34,000† cells; the 28,014-cell reused object is the cell2location reference of Mantri 2024. The only estrous-staged whole-ovary atlas."
+    status: fill_in                # until scp1914 metadata (stage, Level0/1 labels per barcode) is in data/raw/morris2022/
+    notes: "Morris, Meinsohn et al. 2022, eLife 11:e77239, the cycling adult ovary (Pépin lab). >34,000 cells (eLife abstract); deposited on OSF 924fz (the unfiltered count csv) and SCP1914 (labels + stage per barcode; login), not GEO; the 28,014-cell reused object is the cell2location reference of Mantri 2024. The only estrous-staged whole-ovary atlas."
 
   - name: huang2025
     enabled: true
     tier: A
     species: mouse
     suspension_type: cell
-    assay: "10x"
+    assay: "10x 3'"
     strain: CD-1
     sex: female
     source:
       type: url
       accession: GSE294534
-      urls: []                     # fill from the GEO supplementary folder (checklist step 3)
-    path: data/raw/huang2025
-    label_key: null                # fill in
+      urls:
+        - https://ftp.ncbi.nlm.nih.gov/geo/series/GSE294nnn/GSE294534/suppl/GSE294534_10x_update.rds   # 5.5 GB Seurat object
+    path: data/raw/huang2025       # the mtx folder `submit.sh convert huang2025` wrote from GSE294534_10x_update.rds
+    label_key: ff_names            # the paper's 16 named clusters (Granulosa 1-3, Stroma 1-2, Theca 1-2, Luteal 1-2, Myeloid,
+                                   # Epithelial, Endothelial 1-2, ...); `subcluster` (21) adds time-specific splits
     gene_key: null
-    animal_key: null               # fill in: n = 3 per time point
+    animal_key: orig.ident         # 0_ABC, 0_DEF, 4_ABC, 4_DEF, 12_ABC, 12_DEF: the six libraries, each a pool of three mice;
+                                   # the metadata has no per-mouse column, so the library is the replicate unit (two per time point)
     condition:
-      key: timepoint               # fill in
-      map: {"0h": hcg_0h, "4h": hcg_4h, "12h": hcg_12h}
+      key: timepoints              # 00hrs | 04hrs | 12hrs
+      map: {"00hrs": hcg_0h, "04hrs": hcg_4h, "12hrs": hcg_12h}
       family: ovulation
       control: hcg_0h
       time_h: {hcg_0h: 0, hcg_4h: 4, hcg_12h: 12}
-    status: fill_in
-    notes: "Huang et al. 2025, PLOS Biology (Shalek lab): PMSG/hCG, 0 / 4 / 12 h post-hCG, 25,714† cells, paired MERFISH of the contralateral ovary."
+    status: ready
+    notes: "Huang, Kratka, Pea et al. 2025, PLOS Biology 23(6):e3003193 (PMID 40554460). 25,714 cells x 32,285 genes after the authors' QC (DoubletFinder singlets only, percent.mt kept), 0 / 4 / 12 h post-hCG, six libraries. Converted from the deposited Seurat object on 2026-11-04."
 
   - name: wang_suh_estropause
+    enabled: true
+    tier: A
+    species: mouse
+    suspension_type: cell
+    assay: "10x 3'"
+    sex: female
+    source:
+      type: url
+      accession: GSE267729
+      urls:
+        - https://ftp.ncbi.nlm.nih.gov/geo/series/GSE267nnn/GSE267729/suppl/GSE267729_RAW.tar      # 1.2 GB, MTX + TSV per sample
+    path: data/raw/wang_suh_estropause   # the unpacked GSE267729_RAW/ holds 18 per-sample matrices
+    label_key: null                # no annotations in the deposit: major types are transferred in harmonise
+    animal_key: gsm_sample         # mouse_young_regular_ovary1 ... one ovary per library
+    condition:
+      key: gsm_sample
+      patterns:                    # the deposit's codes (read 2026-11-04): Y_r young regular, M_r middle-aged regular,
+                                   # M_ir middle-aged irregular, O_a old acyclic, plus the SPiDER-sorted cells
+        - {pattern: "spider|bgal|b-gal|senesc", value: senescent_sorted}
+        - {pattern: "_M_ir_", value: peri_irregular}
+        - {pattern: "_M_r_", value: peri_regular}
+        - {pattern: "_Y_r_", value: young}
+        - {pattern: "_O_a_", value: post_estropausal}
+      family: ageing
+      control: young
+    status: ready
+    notes: "Wang, Yang, Jin et al. 2026, PNAS 123(30):e2600323123 (PMID 42479833; Suh lab). 18 samples: young regular, peri-estropausal regular vs irregular, post-estropausal, plus SPiDER-βGal-high sorted cells from post-estropausal ovaries (a sorted subpopulation: kept as its own condition, not a context)."
+
+  - name: schuh2024_ovulation
+    enabled: true
+    tier: A
+    species: mouse
+    suspension_type: cell
+    assay: "10x 3'"
+    sex: female
+    source:
+      type: url
+      accession: GSE255274
+      urls:
+        - https://ftp.ncbi.nlm.nih.gov/geo/series/GSE255nnn/GSE255274/suppl/GSE255274_RAW.tar      # 4.4 GB, MTX + TSV, 28 samples
+    path: data/raw/schuh2024_ovulation
+    label_key: null                # no annotations in the deposit: transferred in harmonise (isolated follicles: mostly granulosa, cumulus, oocytes)
+    animal_key: gsm_sample         # 'In vivo setup, 0hr post-hCG administration, replicate 2' ... one replicate per library
+    cell_calling: {mode: knee, expected_cells: 8000}   # the deposit holds every droplet: 49 M barcodes over 28 libraries (2026-11-04)
+    qc: {min_counts: 500, min_genes: 300}              # 10x cells, not nuclei: the plan's 200 / 100 are for the own nuclei
+    condition:
+      key: gsm_sample
+      patterns:                    # two factors in one value: the setup and the time point; confirm against `inspect`
+        - {pattern: "vitro.*12 ?h|12 ?h.*vitro", value: invitro_hcg_12h}
+        - {pattern: "vitro.*9 ?h|9 ?h.*vitro", value: invitro_hcg_9h}
+        - {pattern: "vitro.*6 ?h|6 ?h.*vitro", value: invitro_hcg_6h}
+        - {pattern: "vitro.*3 ?h|3 ?h.*vitro", value: invitro_hcg_3h}
+        - {pattern: "vitro.*0 ?h|0 ?h.*vitro", value: invitro_hcg_0h}
+        - {pattern: "12 ?h", value: invivo_hcg_12h}
+        - {pattern: "9 ?h", value: invivo_hcg_9h}
+        - {pattern: "6 ?h", value: invivo_hcg_6h}
+        - {pattern: "3 ?h", value: invivo_hcg_3h}
+        - {pattern: "0 ?h", value: invivo_hcg_0h}
+      family: ovulation
+      control: invivo_hcg_0h
+      time_h: {invivo_hcg_0h: 0, invivo_hcg_3h: 3, invivo_hcg_6h: 6, invivo_hcg_9h: 9, invivo_hcg_12h: 12,
+               invitro_hcg_0h: 0, invitro_hcg_3h: 3, invitro_hcg_6h: 6, invitro_hcg_9h: 9, invitro_hcg_12h: 12}
+    status: fill_in
+    notes: "Thomas, Marx, Penir, Schuh 2024, Nature Cell Biology (ex vivo imaging of ovulation). scRNA-seq of ovulating FOLLICLES at 0 / 3 / 6 / 9 / 12 h post-hCG, in vivo and in vitro setups, replicates. The second ovulation dataset: the b1 transfer source for Huang 2025 (nearest time point)."
+
+  - name: gaylord2025_mouse
+    enabled: true
+    tier: A
+    species: mouse
+    suspension_type: cell
+    assay: "10x 3'"                # the default; the plate libraries are set per sample below
+    sex: female
+    source:
+      type: url
+      accession: GSE290742
+      urls:
+        - https://ftp.ncbi.nlm.nih.gov/geo/series/GSE290nnn/GSE290742/suppl/GSE290742_RAW.tar     # 215 MB, one csv per library
+    path: data/raw/gaylord2025_mouse
+    label_key: null                # no annotations in the deposit: transferred in harmonise
+    animal_key: gsm_sample         # Young1_10X, Young1_PlateSeq, ... two libraries per animal:
+    animal_regex: "((?:Young|Aged)\\d+)"   # the animal is what this captures from the sample name
+    assay_patterns:                # Smart-seq2 plates of the large oocytes (full-length read counts), 10x for the rest
+      - {pattern: "PlateSeq", value: "Smart-seq2"}
+      - {pattern: "10X", value: "10x 3'"}
+    condition:
+      key: gsm_sample
+      patterns:
+        - {pattern: "young", value: young}
+        - {pattern: "aged", value: aged}
+      family: ageing
+      control: young
+    status: fill_in                # confirm the sample names against `ovary-fm inspect`; the ages are in the paper
+    notes: "Gaylord, Foecke, Samuel, Soygur et al. 2025, Science 390(6778):eadx0659 (PMID 41066539; Laird lab, UCSF). The mouse half of the comparative atlas: three young and three aged mice, each a 10x run of the size-filtered small cells and a Smart-seq2 plate of the large oocytes. The human half is GSE290743."
+
+  # The Benayoun lab menopause-model atlas (Kim et al., bioRxiv 2025; PMC12259092)
+  # is three experiments on one SRA project. Each is its own manifest entry so
+  # that leave-one-dataset-out holds out a whole experiment and the control
+  # of each T3 context is unambiguous. Annotated Seurat objects (the authors'
+  # labels) are on Figshare 10.6084/m9.figshare.28934126; raw FASTQ on SRA
+  # PRJNA863443; code github.com/BenayounLaboratory/Mouse_Menopause_Models.
+  # Counts † are from the paper text; the per-group animal numbers are in
+  # the figure legends and are filled on download (plan_update_2026-11-18.md §2.4).
+  - name: benayoun_vcd
     enabled: false
     tier: A
     species: mouse
     suspension_type: cell
     assay: "10x"
     sex: female
-    source: {type: url, accession: GSE267729, urls: []}
-    path: data/raw/wang_suh_estropause
+    source: {type: url, accession: PRJNA863443, urls: []}   # or the Figshare .rds through R/rds_to_mtx.R
+    path: data/raw/benayoun_vcd
     label_key: null
     animal_key: null
     condition:
       key: group
-      map: {young: young, peri_regular: peri_regular, peri_irregular: peri_irregular, post: post_estropausal}
-      family: ageing
-      control: young
+      map: {}                      # fill in: vehicle vs VCD x induction age (3 mo | 10 mo) x time post-injection (30 d | 90 d)
+      family: chemical_menopause
+      control: vehicle
     status: fill_in
-    notes: "Wang, Suh et al., estropausal transition (bioRxiv 2024; PNAS 2026). Estrous-staged; the accession is from a search snippet."
+    notes: "VCD chemical menopause, 47,386† cells: VCD or vehicle injected at 3 or 10 months, ovaries profiled 30 and 90 d post-injection. Four T3 contexts (benchmark.yaml benayoun_vcd_*), each with its own age-matched vehicle control."
 
-  - name: ovulation_exvivo_2024
+  - name: benayoun_foxl2
     enabled: false
     tier: A
     species: mouse
     suspension_type: cell
-    source: {type: scbasecount, srx: [SRX23566711, SRX23566738], urls: []}   # the 0/3/6/9/12 h series, incl. in vitro arms; expand from scripts/scbasecount_metadata.py
-    path: data/raw/ovulation_exvivo_2024
+    assay: "10x"
+    sex: female
+    source: {type: url, accession: PRJNA863443, urls: []}
+    path: data/raw/benayoun_foxl2
     label_key: null
     animal_key: null
     condition:
-      key: time_h
-      map: {"0": hcg_0h, "3": hcg_3h, "6": hcg_6h, "9": hcg_9h, "12": hcg_12h}
-      family: ovulation
-      control: hcg_0h
-      time_h: {hcg_0h: 0, hcg_3h: 3, hcg_6h: 6, hcg_9h: 9, hcg_12h: 12}
+      key: group
+      map: {}                      # fill in: Foxl2 +/+ vs +/- at ~4 mo and ~9 mo
+      family: genotype
+      control: wt
     status: fill_in
-    notes: "Nature Cell Biology 2024 ex vivo follicle series; confirm the GEO series and the sample-to-time mapping from the SRA records."
+    notes: "Foxl2 haploinsufficiency, 21,301† cells, littermate controls at ~4 and ~9 months. Exclude Foxl2 from scoring (benchmark.yaml). The authors' transcriptome clock called these ovaries older than their follicle counts say."
 
-  - name: gaylord2025_mouse
+  - name: benayoun_ageing
     enabled: false
     tier: A
     species: mouse
-    source: {type: url, accession: GSE290743, urls: []}
-    path: data/raw/gaylord2025_mouse
-    label_key: null
-    animal_key: null
-    condition: {key: age_group, map: {}, family: ageing, control: young}
-    status: fill_in
-    notes: "Gaylord et al. 2025, Science 390 (Laird lab): mouse and human across age, ~100,000† cells, 11 types incl. glia. The linked accession is the human object; confirm the mouse one."
-
-  - name: benayoun_vcd
-    enabled: false
-    tier: A
-    species: mouse
+    suspension_type: cell
+    assay: "10x"
+    sex: female
     source: {type: url, accession: PRJNA863443, urls: []}
-    path: data/raw/benayoun_vcd
+    path: data/raw/benayoun_ageing
     label_key: null
     animal_key: null
-    condition: {key: group, map: {}, family: chemical_menopause, control: vehicle}
+    condition:
+      key: group
+      map: {young: age_4mo, old: age_20mo}
+      family: ageing
+      control: age_4mo
+      age_days: {age_4mo: 120, age_20mo: 600}
     status: fill_in
-    notes: "The VCD chemical-menopause subset of the Benayoun lab inputs (also E-MTAB-12889, GSE290742 for natural ageing)."
+    notes: "Natural ageing 4 vs 20 months (C57BL/6JNia), 9,559† cells. The only public mouse ovary set older than 12 months found so far; pairs with isola2024 (3 vs 9 mo) as a b1 source for the ageing family."
+
+  # The first chemotherapy single-nucleus time course of the mouse ovary.
+  # Nuclei, like the own data. Deposited at CNCB OMIX, not GEO: the download
+  # route is a week-1 check (plan_update_2026-11-18.md §6).
+  - name: chemo_poi_2026
+    enabled: false
+    tier: A
+    species: mouse
+    suspension_type: nucleus
+    assay: "10x"
+    sex: female
+    source: {type: url, accession: OMIX015442, urls: []}    # https://ngdc.cncb.ac.cn/omix/
+    path: data/raw/chemo_poi_2026
+    label_key: null                # the paper annotates 8 major types + granulosa sub-states (PGGC, PLGC1-3, MGC, CGC1-2) + oocyte stages
+    animal_key: null               # one mouse (both ovaries pooled) per sample; n = 3 per group
+    condition:
+      key: group
+      map: {Sham: sham, Cy-3Day: chemo_3d, Cy-21Day: chemo_21d}
+      family: chemotherapy
+      control: sham
+      time_h: {chemo_3d: 72, chemo_21d: 504}
+    status: fill_in
+    notes: "Busulfan 30 mg/kg + cyclophosphamide 120 mg/kg i.p. once; sham / 3 d / 21 d; 70,520† nuclei (Stem Cell Res Ther 2026, 10.1186/s13287-026-05064-8). The hAEC-transplantation arm (43,420† cells) is kept out of the core corpus."
+
+  - name: dhea_pcos_2026
+    enabled: false
+    tier: A
+    species: mouse
+    suspension_type: cell
+    assay: "10x"
+    sex: female
+    source: {type: url, accession: null, urls: []}           # fill in from the paper's data availability (PMC13695363)
+    path: data/raw/dhea_pcos_2026
+    label_key: null
+    animal_key: null
+    condition: {key: group, map: {vehicle: vehicle, DHEA: dhea}, family: drug, control: vehicle}
+    status: fill_in
+    notes: "DHEA-induced PCOS-like ovaries vs vehicle, scRNA-seq with a spatial reference (Int J Womens Health 2026). Androgen excess: the first drug-family context with a public control."
+
+  - name: il11_ageing_2026
+    enabled: false
+    tier: A
+    species: mouse
+    suspension_type: nucleus
+    assay: "10x"
+    sex: female
+    source: {type: url, accession: null, urls: []}           # fill in from Nat Aging 2026, s43587-026-01159-2
+    path: data/raw/il11_ageing_2026
+    label_key: null
+    animal_key: null
+    condition: {key: group, map: {}, family: ageing, control: young}
+    status: fill_in
+    notes: "snRNA-seq of mouse ovarian ageing from the IL-11 / matrix-stiffness paper; Il11ra1 knockout if profiled (then a genotype context). Nuclei: a second modality twin for the own data."
 
   - name: galligos2026
     enabled: false
@@ -218,6 +388,60 @@ datasets:
 
   # --- Tier C, human (the second species; ablation only) ------------------------
 
+  - name: gse329417_postmenopausal
+    enabled: false
+    tier: C
+    species: human
+    suspension_type: nucleus
+    assay: "10x Flex (fixed RNA profiling)"
+    sex: female
+    source:
+      type: url
+      accession: GSE329417
+      urls:
+        - https://ftp.ncbi.nlm.nih.gov/geo/series/GSE329nnn/GSE329417/suppl/GSE329417_human_ovary_snucRNAseq_final_annotated_atlas.h5ad.gz   # 5.4 GB, 37 fine states
+        - https://ftp.ncbi.nlm.nih.gov/geo/series/GSE329nnn/GSE329417/suppl/GSE329417_human_ovary_snucRNAseq_public_donor_metadata.tsv.gz
+        - https://ftp.ncbi.nlm.nih.gov/geo/series/GSE329nnn/GSE329417/suppl/GSE329417_human_ovary_snucRNAseq_10xFlex_sample_processing_metadata.xlsx
+    path: data/raw/gse329417_postmenopausal/GSE329417_human_ovary_snucRNAseq_final_annotated_atlas.h5ad   # gunzipped by fetch
+    label_key: null                # fill in from the h5ad obs (qc prints the columns): the 37 fine states and their coarse level
+    gene_key: null
+    animal_key: null               # fill in: the donor column (28 donors, 64 samples)
+    condition: {key: null, map: {}, family: ageing, control: null}   # age is continuous (50-84 y): bin it in patterns once the column is known
+    status: fill_in
+    notes: "Byrne, Martin, Soygur et al. 2026 (bioRxiv May 2026, PMID 42182191; Melov lab, Buck Institute). 439,011 nuclei, 64 samples, 28 donors aged 50-84, no ovarian neoplasia. 2.5x all normal human ovary in Census."
+
+  - name: gse267315_human_ageing
+    enabled: false
+    tier: C
+    species: human
+    suspension_type: nucleus
+    assay: "10x snRNA-seq"
+    sex: female
+    source:
+      type: url
+      accession: GSE267315
+      urls:
+        - https://ftp.ncbi.nlm.nih.gov/geo/series/GSE267nnn/GSE267315/suppl/GSE267315_RAW.tar      # 3.3 GB: MTX + TSV (snRNA) and GEF (Stereo-seq; ignored)
+        - https://ftp.ncbi.nlm.nih.gov/geo/series/GSE267nnn/GSE267315/suppl/GSE267315_snRNA_cell_info.txt.gz
+    path: data/raw/gse267315_human_ageing
+    label_key: null
+    labels_file:
+      path: data/raw/gse267315_human_ageing/GSE267315_snRNA_cell_info.txt.gz
+      index_col: 0                 # fill in: the cell-name column and the label column of the table
+      label_col: null
+    animal_key: gsm_sample         # snRNA_age32, snRNA_age34, snRNA_age42 (+ age 12)
+    condition:
+      key: gsm_sample
+      patterns:
+        - {pattern: "age ?12", value: age_12y}
+        - {pattern: "age ?32", value: age_32y}
+        - {pattern: "age ?34", value: age_34y}
+        - {pattern: "age ?42", value: age_42y}
+      family: ageing
+      control: age_32y
+    status: fill_in
+    notes: "Zhang, Guo et al. 2026, Aging Cell 25(1):e70288 (PMID 41243550; Fudan). 57,970 nuclei from ovaries aged 12, 32, 34 and 42, plus Stereo-seq spatial (raw reads in GSA HRA010703)."
+
   - name: jin_snrna_menopause
     enabled: false
     tier: C
@@ -231,16 +455,3 @@ datasets:
     condition: {key: development_stage, map: {}, family: ageing, control: null}
     status: fill_in
     notes: "42,568 nuclei, 23-52 y; the only human ovary snRNA-seq in Census."
-
-  - name: gse329417_postmenopausal
-    enabled: false
-    tier: C
-    species: human
-    suspension_type: nucleus
-    source: {type: url, accession: GSE329417, urls: []}
-    path: data/raw/gse329417_postmenopausal
-    label_key: null
-    animal_key: null
-    condition: {key: age_group, map: {}, family: ageing, control: null}
-    status: fill_in
-    notes: "439,011† nuclei, 64 samples, 28 postmenopausal donors (GEO 2026-05-11); 2.5x all normal human ovary in Census."

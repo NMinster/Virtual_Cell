@@ -89,7 +89,7 @@ reused because Arc's own post-mortem found it gameable.
 | control cells supplied as input | the context's baseline cells (0 h, young, wild type, vehicle, sham) |
 | target gene list; targets excluded from scoring | the condition's defining genes are excluded: immediate-early genes for hCG time points, Xist and strain markers, the knocked-out gene and its neighbours |
 | 400 cells per perturbation, 18,400 controls | ≥ 400 cells per (context, condition) wherever possible; the ≥ 10-significant-gene gate on the fold-change metric decides which rare compartments are scorable |
-| b = context mean response | two baselines, both reported: b0 = the control copied (no effect); b1 = the same condition's measured delta transferred from other datasets or compartments and added to this context's control pseudobulk (the "retrieval and transfer" recipe that placed in both Challenges). b1 is the bar to beat |
+| b = context mean response | the scale is anchored on b0 = the control copied (no effect); b1 = the same condition family's measured response transferred from other datasets (the "retrieval and transfer" recipe that placed in both Challenges) is scored like a model and its row is the bar to beat. Bundles whose compartment did not respond (fewer than 5 real DE genes after exclusions) are listed with their ceilings but not scored |
 | r = split-half replicate of the real perturbed cells | the same, with halves drawn **across animals** whenever a condition has ≥ 2 animals, so r reflects biological not technical replication |
 | held out: whole cell lines | held out: whole datasets (leave-one-atlas-out) and, for the own data, the whole experiment |
 | raw integer counts in, pseudobulk and DE scored | the same; a count-likelihood model with a sampling step is required even for a pseudobulk-style predictor |
@@ -115,11 +115,11 @@ Everything below is written down before any model is trained, in
 | Modality | single-cell and single-nucleus together, with a suspension-type token; spatial bins kept out of core pretraining (section 7) | the field encodes modality as a token rather than filtering genes; no model includes Visium-type spots in pretraining except scGPT-spatial, with a dedicated decoder |
 | Gene space | Ensembl ids; protein-embedding gene tokens (ESM2-style) rather than a one-to-one ortholog table | one-to-one orthologs keep only 77 % of mouse genes (82 % with rescue); embedding tokens let ovary-specific genes in without retraining a table |
 | Objective | count likelihood on raw counts | avoids binning or ranking across the depth differences of nuclei, cells and bins; it is also what the scorer consumes |
-| Base model, arm A | scPRINT-2 medium (90 M), continued pretraining | mouse-native, count-based, ESM-style gene embeddings, ships the pretraining recipe and SLURM configs, already saw the public ovary data; GPL-3 on derived code, weights licence unstated (ask the authors) |
+| Base model, arm A | scPRINT-2 medium (90 M), continued pretraining | mouse-native, count-based, ESM-style gene embeddings, ships the pretraining recipe and SLURM configs, already saw the public ovary data; GPL-3 on derived code; the checkpoints are public on the hub under Apache-2.0 (model card, read 2026-11-04), so a derived checkpoint can be released under Apache-2.0 with attribution |
 | Base model, arm B | ≤ 30 M parameters from scratch in the scPRINT-2 small or Tahoe-x1 70 M configuration | the scaling literature says capacity buys little at 1-2 M cells; Apache-2 (Tahoe-x1) or GPL-3 (scPRINT-2) |
 | Primary baseline, arm C | scVI/scANVI on the same corpus, plus a Richter-style masked-autoencoder MLP | the 2026 benchmarks say this is the model to beat |
 | Excluded bases | Arc STATE weights (non-commercial licence that explicitly covers fine-tunings and excludes industry-sponsored research), scFoundation weights (same class), scGPT and Geneformer checkpoints (human-only vocabularies), UCE and TranscriptFormer (inference-only code) | licence or vocabulary; all three generalists stay as the zero-shot arm through the existing `fm` stage |
-| Compute | NIH Biowulf gpu partition, one 4 × A100 node per run | the maintainers' scPRINT-2 recipe is 4 × A40-40 GB with 16 CPU and 90 GB RAM per GPU |
+| Compute | NIH Biowulf gpu partition, one 4 × A100 node per run: 64 CPUs, 243 GB, 3.2 TB SSD (320 A100s on 80 nodes; 56 GPUs per user; 10-day walltime) | the maintainers' scPRINT-2 recipe is 4 × A40-40 GB with 16 CPU and 90 GB RAM per GPU; a Biowulf node gives the four cards 60 GB each, so the data loader's prefetch is sized to that; whole nodes are rarely free, so 4-GPU runs queue and the single-GPU tests go to `quick` |
 
 **Pre-registered metrics, baselines, margins and kill rules.** Section 8
 has the table. The rule of the September memo (`fm.compare` in
@@ -133,7 +133,9 @@ goes into a grant or a manuscript they are re-read in the paper. The
 ones the plan actually leans on:
 
 - cell and nucleus counts for Morris 2022 (the repo's reused object has
-  28,014 cells; the paper reports >34,000; GEO GSE192722), Wagner 2020,
+  28,014 cells; the paper reports >34,000; the deposit is OSF project
+  924fz (labels and stage per barcode on Broad SCP1914), not GEO: GSE192722 is a
+  different study), Wagner 2020,
   Huang 2025 (GSE294534), Wang/Suh (GSE267729), Gaylord 2025 (GSE290743),
   GSE329417 (439,011 nuclei), the Slide-seq ageing atlas (610,620 spots);
 - the STATE margins (63 % / 47 % / 5 %) and the cancer
@@ -169,17 +171,17 @@ counts; nothing enters from an integrated or normalised object.
 | Dataset | What it contributes | Accession |
 | --- | --- | --- |
 | Isola/Ocañas 2024 (Stout lab) | 3 vs 9 months, 14,349 cells, the authors' 16 labels; already the repo's reference atlas | GSE232309 (also Census) |
-| Morris/Meinsohn 2022 (Pépin lab) | the only estrous-staged whole-ovary atlas; PMSG/hCG 8 h arm; lactation; the Level 0/1 vocabulary the Cell Ontology terms were anchored to | GSE192722 (28,014-cell reused object; >34,000† in the paper) |
-| Huang 2025 (Shalek lab) | hCG 0 / 4 / 12 h, n = 3 per time point, 25,714† cells, paired MERFISH | GSE294534 |
-| ex vivo ovulation series (Nature Cell Biology 2024) | follicles at 0 / 3 / 6 / 9 / 12 h after hCG, with in vitro arms | scBaseCount SRX23566711-38 (confirm the GEO series) |
-| Wang/Suh estropausal transition (PNAS 2026) | young, peri- and post-estropausal, estrous-staged, senescence-sorted | GSE267729† |
-| Gaylord 2025 (Laird lab, Science) | mouse and human across age, ~100,000† cells, 11 types incl. glia | GSE290743 (human object linked; confirm the mouse part) |
+| Morris/Meinsohn 2022 (Pépin lab) | the only estrous-staged whole-ovary atlas: inDrop, > 34,000 cells, randomly cycling, four estrous stages, 10 d post-partum lactating and non-lactating; the Level 0/1 vocabulary the Cell Ontology terms were anchored to | OSF project 924fz, one 301.8 MB file behind a sign-in (not GEO; GSE192722 is a different study); 28,014-cell reused object in Mantri 2024 |
+| Huang 2025 (Shalek lab) | hCG 0 / 4 / 12 h, six libraries (two pools of three mice per time point), 25,714† cells, paired MERFISH; one 5.5 GB Seurat object | GSE294534 (confirmed) |
+| Schuh lab ovulation series (Nature Cell Biology 2024) | ovulating follicles at 0 / 3 / 6 / 9 / 12 h after hCG, in vivo and in vitro, replicates; 28 per-sample matrices | GSE255274 (confirmed) |
+| Wang/Suh estropausal transition (PNAS 2026) | young, peri-estropausal regular vs irregular, post-estropausal, senescence-sorted; 18 per-sample matrices, no annotations deposited | GSE267729 (confirmed) |
+| Gaylord 2025 (Laird lab, Science) | three young and three aged mice, a 10x run of the small cells and a Smart-seq2 plate of the large oocytes each; twelve csv matrices, no annotations deposited | GSE290742 (confirmed; the human half is GSE290743) |
 | Benayoun cross-species ageing inputs | natural ageing cohorts and the VCD chemical-menopause model | PRJNA863443, E-MTAB-12889, GSE290742 |
 | Galligos/Gerton 2026 inflammaging | ageing with immune expansion; spatial twin | GSE317144 (+ GSE317297 spatial) |
 | lifespan and puberty sets | P1-12 months stroma; 2-6 weeks weekly; ovary vs oviduct vs uterus | GSE127106, GSE268466, GSE241318 |
 | developmental | pregranulosa 52,542† cells (E11.5-P5); Garcia-Alonso mouse gonad 63,929 | Niu & Spradling 2020 (accession to confirm); Census "Mouse Female" |
 | genetic models | ERα knockout; Cacna2d3 knockout (16,705† cells); Trim28 knockout | PLOS ONE 2024 (accession to confirm); PMC10626498; SRA |
-| **own data** | ooph vs sham 30 d, 4 mice, ~50,000 nuclei, Visium HD twins; 120 d cohort to come | Mouse_Compensatory delivery (held out, never trained on) |
+| **own data** | ooph vs sham 30 d, 4 mice, 81,736 nuclei x 27,323 genes (`inspect`, 2026-11-19), Visium HD twins; 120 d cohort to come | Mouse_Compensatory delivery (held out, never trained on) |
 
 **Tier B, mouse, SRA-wide via scBaseCount** (release 2026-01-12): 53
 UBERON-ovary experiments with 488,541 cells, 870,640 cells by text match,
@@ -346,7 +348,10 @@ where the integer-count member is won or lost.
 Budget: roughly 2,500 A100-hours in all (12 arm-B runs for the size
 curve, four arm-A runs, the species and modality runs, inference and the
 baselines). On one 4 × A100 node that is about four months of wall time
-if runs are serialised, or weeks if Biowulf allows two nodes at once.
+if runs are serialised; the per-user limit of 56 GPUs allows several
+nodes at once, but whole A100 nodes are rarely free, so the realistic
+pace is set by the queue and the ablation runs should be submitted as
+independent single-node jobs that can start whenever a node frees.
 
 ### 6.3 Engineering
 
@@ -357,6 +362,9 @@ if runs are serialised, or weeks if Biowulf allows two nodes at once.
 - Data loading: scDataLoader (lamindb-backed, what scPRINT-2 trains
   from) for arm A; the Tahoe-x1 Composer pipeline for arm B; one
   exporter from the corpus object to each.
+- The benchmark's cost is the per-gene Wilcoxon tests: the first real
+  bench run took two hours on one 128 GB node with uncapped groups of up
+  to 130,000 cells; the 1,000-cell cap brings it to minutes.
 - SLURM: `biowulf/submit.sh` extended with a `train` stage on the gpu
   partition; checkpoints and `HF_HOME` under `/data/$USER`, not the home
   quota; proxy exported for weight downloads.
