@@ -30,12 +30,18 @@ if (inherits(obj, "Seurat")) {
   # split layers (counts.1, counts.2, ...) that have to be joined before they can be read
   obj <- tryCatch(UpdateSeuratObject(obj), error = function(e) { message("UpdateSeuratObject: ", conditionMessage(e)); obj })
   if (is.null(assay)) assay <- DefaultAssay(obj)
-  if (exists("JoinLayers")) {
-    obj <- tryCatch(JoinLayers(obj, assay = assay), error = function(e) obj)
+  # Seurat v5 may hold split layers (counts.1, counts.2, ...): join them first.
+  if (exists("JoinLayers", where = asNamespace("Seurat"), inherits = FALSE)) {
+    lyr <- tryCatch(Layers(obj[[assay]]), error = function(e) character(0))
+    if (length(lyr) && !(layer %in% lyr) && any(startsWith(lyr, paste0(layer, ".")))) {
+      cat("joining split layers:", paste(lyr, collapse = ", "), "\n")
+      obj[[assay]] <- tryCatch(JoinLayers(obj[[assay]]), error = function(e) obj[[assay]])
+    }
   }
   counts <- tryCatch(GetAssayData(obj, assay = assay, layer = layer),
                      error = function(e) GetAssayData(obj, assay = assay, slot = layer))
   meta <- obj@meta.data
+  cat("meta.data columns:", paste(colnames(meta), collapse = ", "), "\n")
 } else if (inherits(obj, "SingleCellExperiment")) {
   suppressPackageStartupMessages(library(SingleCellExperiment))
   counts <- SummarizedExperiment::assay(obj, layer)

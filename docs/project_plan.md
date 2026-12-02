@@ -134,7 +134,7 @@ ones the plan actually leans on:
 
 - cell and nucleus counts for Morris 2022 (the repo's reused object has
   28,014 cells; the paper reports >34,000; the deposit is OSF project
-  924fz, not GEO: GSE192722, carried over from Mouse_Compensatory, is a
+  924fz (labels and stage per barcode on Broad SCP1914), not GEO: GSE192722 is a
   different study), Wagner 2020,
   Huang 2025 (GSE294534), Wang/Suh (GSE267729), Gaylord 2025 (GSE290743),
   GSE329417 (439,011 nuclei), the Slide-seq ageing atlas (610,620 spots);
@@ -181,7 +181,7 @@ counts; nothing enters from an integrated or normalised object.
 | lifespan and puberty sets | P1-12 months stroma; 2-6 weeks weekly; ovary vs oviduct vs uterus | GSE127106, GSE268466, GSE241318 |
 | developmental | pregranulosa 52,542† cells (E11.5-P5); Garcia-Alonso mouse gonad 63,929 | Niu & Spradling 2020 (accession to confirm); Census "Mouse Female" |
 | genetic models | ERα knockout; Cacna2d3 knockout (16,705† cells); Trim28 knockout | PLOS ONE 2024 (accession to confirm); PMC10626498; SRA |
-| **own data** | ooph vs sham 30 d, 4 mice, ~50,000 nuclei, Visium HD twins; 120 d cohort to come | Mouse_Compensatory delivery (held out, never trained on) |
+| **own data** | ooph vs sham 30 d, 4 mice, 81,736 nuclei x 27,323 genes (`inspect`, 2026-11-19), Visium HD twins; 120 d cohort to come | Mouse_Compensatory delivery (held out, never trained on) |
 
 **Tier B, mouse, SRA-wide via scBaseCount** (release 2026-01-12): 53
 UBERON-ovary experiments with 488,541 cells, 870,640 cells by text match,

@@ -24,6 +24,9 @@
 # Biowulf, 2026-11-04 (batchlim, freen): gpu partition 320 A100s on 80 nodes of 4 GPUs, 64 CPUs,
 # 243 GB and 3.2 TB SSD each, 56 GPUs per user, walltime 2 h default / 10 d max; `quick` has
 # 12 of the same nodes at a 4 h cap; `gpuh200` 8 GPUs per user, 1 d; norm 10 d max.
+#     SUBMIT_GRES=gpu:a100:4 bash biowulf/submit.sh train --arm c
+#     SUBMIT_PARTITION=gpuh200 SUBMIT_GRES=gpu:h200:8 SUBMIT_TIME=24:00:00 SUBMIT_MEM=1500g bash biowulf/submit.sh train --arm b
+#     SUBMIT_PARTITION=largemem SUBMIT_MEM=500g bash biowulf/submit.sh chain harmonise bench
 # =============================================================================
 # CRLF guard: a checkout made on Windows (core.autocrlf=true) arrives with \r line
 # endings and bash dies at `set -euo pipefail` with "set: pipefail\r: invalid option
@@ -85,6 +88,12 @@ submit() {
     if [[ "${partition}" == "quick" ]]; then
         case "${time}" in 0[0-3]:*) ;; *) time="04:00:00" ;; esac
     fi
+    # SUBMIT_GRES=gpu:a100:4 overrides the GPU request. Biowulf limits (batchlim,
+    # 2026-11-19): partition gpu = 56 GPUs/user, 10-day walltime, 4 x A100-80GB
+    # or 8 x L40 per node; partition gpuh200 = 8 GPUs/user, 24 h max, 8 x H200
+    # per node, so pair SUBMIT_PARTITION=gpuh200 SUBMIT_GRES=gpu:h200:8
+    # SUBMIT_TIME=24:00:00 and let the trainer checkpoint/resume.
+    if [[ -n "${SUBMIT_GRES:-}" ]]; then gres="--gres=${SUBMIT_GRES}"; fi
     local extra=()
     [[ -n "${gres:-}" ]] && extra+=("${gres}")
     if [[ -n "${dep}" ]]; then

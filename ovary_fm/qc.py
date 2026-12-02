@@ -249,7 +249,7 @@ def qc_one(cfg, entry: dict):
     q = {**cfg["qc"], **(entry.get("qc") or {})}          # a dataset may override the thresholds
     name = entry["name"]
     species = entry.get("species", "mouse")
-    raw = read_counts(dataset_path(cfg, entry))
+    raw = read_counts(dataset_path(cfg, entry), entry.get("read"))
     _attach_labels_file(raw, entry, cfg)
     print(f"  obs columns: {list(raw.obs.columns)[:20]}")
     adata = standardise(raw, gene_key=entry.get("gene_key"), dataset=name)
