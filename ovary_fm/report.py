@@ -64,7 +64,8 @@ def run(cfg):
         parts.append(f"## T3 bundles and ceilings\n\n{len(ceilings)} bundles listed, {n_built} built (enough cells), "
                      f"{n_scored} scored (enough real DE genes after exclusions to carry a signal).\n\n"
                      + md_table(ceilings[show], max_rows=200))
-        members = [c for c in ceilings.columns if c.startswith("r_") and not c.endswith(("_sd", "_n"))]
+        from .bench.metrics import MEMBERS
+        members = [f"r_{m}" for m in MEMBERS if f"r_{m}" in ceilings]
         if members:
             rc = ceilings[ceilings["scored"] == True] if "scored" in ceilings else ceilings
             cols = ["bundle_id"]
@@ -79,6 +80,12 @@ def run(cfg):
         wide = allscores.pivot_table(index="context", columns="model", values="context_score")
         parts.append("## T3 scores (0 = the control copied, 1 = the cross-animal replicate; the b1 row is the bar)\n\n"
                      + md_table(wide.reset_index()))
+        if "spec_slope" in allscores and allscores["spec_slope"].notna().any():
+            spec = allscores.pivot_table(index="context", columns="model", values="spec_slope")
+            if "r_spec_slope" in allscores:
+                spec["replicate"] = allscores.groupby("context")["r_spec_slope"].mean()
+            parts.append("### The context-specific part of the response (slope; 0 = only what other datasets show, "
+                         "about 1 = a replicate)\n\n" + md_table(spec.reset_index()))
     t1s = sorted((tables / "bench").glob("t1_*.csv")) if (tables / "bench").exists() else []
     t1s = [p for p in t1s if not p.name.endswith("_per_type.csv")]
     if t1s:
@@ -100,6 +107,11 @@ def run(cfg):
                  "* `scored = False` means the compartment did not respond enough (too few real DE genes after exclusions) to "
                  "tell models apart; its ceilings are listed, its members are not aggregated, and it is out of the PDS pool.\n"
                  "* `pds_cosine` is blank when its pool (the scored bundles of the compartment) is smaller than `pds.min_pool`.\n"
+                 "* A context's score is computed the Challenge's way: each member is averaged over the context's bundles "
+                 "(the expression error as a ratio of sums), then rescaled. The expression error is corrected for sampling "
+                 "noise, so the control copy scores about 1 on it and a replicate near 0 before rescaling.\n"
+                 "* The context-specific slope is a diagnostic, not part of the score. It exists only where another dataset "
+                 "carries the same condition. b1 is 0 on it by construction; a model that beats b1 should be above 0.\n"
                  "* The stub model is plumbing. Its score means the pipeline runs, nothing more.\n")
     out.write_text("\n".join(parts), encoding="utf-8")
     print(f"  -> {out}")

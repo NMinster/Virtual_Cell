@@ -310,6 +310,18 @@ bash biowulf/submit.sh bench
       ageing family and only Huang in ovulation, b1 exists nowhere yet.
       That is expected; step 9 fixes it.
 
+- [ ] `b0_expr_mse` and `r_expr_mse`: the expression error is corrected
+      for sampling noise (the jackknife of Arc's metrics preprint), so
+      the control copy sits near 1 and a replicate near 0 wherever the
+      effect is real. Arc's six cell lines gave 0.025-0.069 for the
+      replicate. A replicate above 1 means the two halves of the animals
+      differ more than the condition changes the cells: the context's
+      summary will say the member was left out, and that is the finding.
+- [ ] `b1_source_similarity`, `b1_source_weights`, `n_b1_genes_carried`:
+      how the transfer baseline weighed its sources and how many genes it
+      dared to move. `r_spec_slope` should be near 1: it is the ceiling of
+      the context-specific diagnostic (step 8).
+
 Read it as: r per member is the ceiling a perfect model could reach at
 half depth; b0 is where "no effect" sits; the distance between them is
 the room the benchmark has in that compartment. `scored` says whether
@@ -335,6 +347,16 @@ bash biowulf/run.sh score --pred $OVARY_FM_RESULTS/predictions/b0.h5ad --name b0
       on the DE members in every compartment with ≥ 10 real DE genes; where
       it is near 0 or negative the two datasets disagree on the response,
       which is itself a finding to write down.
+- [ ] The summary's `s_<member>` columns are the score: each member is
+      averaged over the context's bundles and then rescaled, as the
+      Challenge does it. The per-bundle `s_` columns in `scores_<name>.csv`
+      are a diagnostic. Expect the Jaccard and fidelity members to be the
+      low ones: the best 2026 Challenge entry reached 0.07 and 0.19.
+- [ ] `spec_slope` in the summary: how much of what is particular to this
+      context the prediction recovers, beyond what the other datasets
+      already show. b1 is 0 by construction; the replicate column says what
+      1 looks like. The ten best 2026 Challenge entries were at 0.02-0.13.
+      A model worth a paper is above b1 on the score and above 0 here.
 
 ## 9. b1 already exists for both families; a third dataset each is the next step
 

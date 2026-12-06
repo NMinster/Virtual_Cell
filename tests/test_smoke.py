@@ -23,6 +23,7 @@ from pathlib import Path
 import numpy as np
 import pandas as pd
 import pytest
+import scipy.sparse as sp
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(REPO_ROOT))
@@ -50,7 +51,8 @@ def test_config_carries_the_plan():
     assert cfg["benchmark"]["t3"]["baseline"] == "b0"                        # the scale is anchored on the control copy
     assert cfg["benchmark"]["t3"]["min_de_genes_to_score"] == 5             # the signal gate
     assert cfg["benchmark"]["t3"]["pds"]["min_pool"] == 5
-    assert cfg["benchmark"]["t3"]["replicate"]["expr_mse_depth_correction"] == 4
+    assert cfg["benchmark"]["t3"]["anchor_level"] == "context"               # rescaled per context, as the Challenge does
+    assert cfg["benchmark"]["t3"]["transfer"] == {"mode": "weighted", "similarity_power": 8}
     assert cfg["benchmark"]["t3"]["max_cells_per_group"] == 1000
     assert cfg["qc"]["cell_calling"]["mode"] == "auto"
     hit = crosswalk_lookup(cfg["crosswalk"], "huang2025", "Cumulus 1")
@@ -111,8 +113,11 @@ def test_knee_cutoff_and_group_cap():
 
 # --- the members -----------------------------------------------------------------------
 
-def _de(genes, sig, lfc):
-    return pd.DataFrame({"sig": sig, "lfc": lfc, "tested": True}, index=pd.Index(genes, name="gene"))
+def _de(genes, sig, lfc, padj=None):
+    lfc = np.asarray(lfc, dtype=float)
+    padj = np.where(np.asarray(sig), 0.01, 0.5) if padj is None else np.asarray(padj, dtype=float)
+    return pd.DataFrame({"sig": sig, "lfc": lfc, "tested": True, "padj": padj, "pval": padj},
+                        index=pd.Index(genes, name="gene"))
 
 
 def test_de_members_on_toy_tables():
@@ -132,13 +137,76 @@ def test_de_members_on_toy_tables():
     keep = np.array([True] * 6 + [False] * 6)
     half = de_members(real, real, keep)
     assert half["n_real_de"] == 6 and half["de_lfc_nmae"] is not None
+    # fidelity (preprint 5.3): a gene the submission calls is judged by the sign of its MEASURED fold change
+    # even when the reference does not call it; here 10 real calls, 12 predicted, 11 right directions
+    ref = _de(genes, [True] * 10 + [False] * 2, [1.0] * 5 + [-1.0] * 5 + [0.3, -0.3])
+    wide = _de(genes, [True] * 12, [1.0] * 5 + [-1.0] * 5 + [0.5, 0.5])
+    assert de_members(wide, ref, np.ones(12, dtype=bool))["de_direction_fidelity"] == pytest.approx(11 / 12)
+    # reach (5.4): ordered by the submission's adjusted p-value, not by its fold change. The two wrong
+    # directions carry the largest fold changes but the worst p-values, so the prefix runs to 8 of 10
+    lfc = [1.0] * 4 + [-9.0] + [-1.0] * 4 + [9.0] + [0.0, 0.0]
+    padj = [0.001] * 4 + [0.04] + [0.001] * 4 + [0.04] + [0.5, 0.5]
+    ranked = de_members(_de(genes, [True] * 10 + [False] * 2, lfc, padj), real, np.ones(12, dtype=bool))
+    assert ranked["de_direction_reach"] == pytest.approx(0.8)
+    # the replicate's fold-change error takes its gene set and denominator from the full reference (3.2)
+    halfA = _de(genes, [False] * 12, [0.8] * 5 + [-0.8] * 5 + [0.0, 0.0])
+    halfB = _de(genes, [False] * 12, [1.2] * 5 + [-1.2] * 5 + [0.0, 0.0])
+    rep = de_members(halfA, halfB, np.ones(12, dtype=bool), full_de=real)
+    assert rep["de_lfc_nmae"] == pytest.approx(0.4)
+
+
+def test_expression_error_is_noise_corrected():
+    from ovary_fm.bench.metrics import expr_error_parts, expr_ratio, jackknife_noise, pseudobulk_log, specificity
+    rng = np.random.default_rng(0)
+    mu = rng.gamma(0.3, 3.0, 400)
+    shift = mu.copy()
+    shift[:40] *= 3.0
+    draw = lambda m, n: sp.csr_matrix(rng.poisson(np.tile(m, (n, 1))).astype(np.float32))
+    ctrl, a, b = draw(mu, 300), draw(shift, 150), draw(shift, 150)
+    keep = np.ones(400, dtype=bool)
+    pb = lambda X: pseudobulk_log(X, 5e4)
+    c = lambda X: jackknife_noise(X, keep, 5e4)
+    assert 0 < c(a) and c(draw(shift, 600)) < c(a)                         # more cells, less noise
+    # a repeat of the experiment: near 0 once corrected; the control copy: near 1
+    N_r, D = expr_error_parts(pb(a), pb(b), pb(ctrl), keep, c(a), c(b), c(ctrl))
+    N_0, _ = expr_error_parts(pb(ctrl), pb(b), pb(ctrl), keep, c(ctrl), c(b), c(ctrl))
+    assert D > 0 and abs(expr_ratio(N_r, D)) < 0.15 and 0.8 < expr_ratio(N_0, D) < 1.2
+    # uncorrected, the repeat would look far worse than it is
+    assert ((pb(a) - pb(b)) ** 2).mean() > 5 * abs(N_r)
+    assert np.isnan(expr_ratio(1.0, -0.1))                                 # no effect above the noise: undefined
+    # the context-specific part: a prediction equal to the transfer has slope 0, the truth has slope 1
+    y, m = np.array([1.0, 2.0, -1.0, 0.5, 3.0, -2.0]), np.array([1.0, 1.0, -1.0, 0.0, 1.0, -1.0])
+    mask = np.ones(6, dtype=bool)
+    assert specificity(m, y, m, mask)["spec_slope"] == pytest.approx(0.0)
+    assert specificity(y, y, m, mask)["spec_slope"] == pytest.approx(1.0)
+    assert specificity((y + m) / 2, y, m, mask)["spec_slope"] == pytest.approx(0.5)
+
+
+def test_weighted_consensus():
+    from ovary_fm.bench.baselines import control_similarity, weighted_consensus
+    lfc_a, lfc_b = np.array([2.0, 0.0, 1.0, -1.0]), np.array([0.0, 0.0, 1.0, 1.0])
+    se_a, se_b = np.array([0.1, 0.1, 0.1, 0.1]), np.array([1.0, 0.1, 0.1, np.inf])
+    sig = [np.array([True, False, True, True]), np.array([False, False, True, False])]
+    out = weighted_consensus([lfc_a, lfc_b], [se_a, se_b], sig, [1.0, 1.0])
+    assert out["lfc"][0] > 1.0                     # the precise source dominates the noisy one
+    assert out["lfc"][3] == pytest.approx(-1.0)    # an untested source (se = inf) has no say
+    assert out["carried"][2] and not out["carried"][1]       # agreed and significant; flat everywhere
+    # a source whose control cells resemble the target less counts for less
+    near = weighted_consensus([lfc_a, lfc_b], [se_a, se_a], sig, [1.0, 0.5])
+    even = weighted_consensus([lfc_a, lfc_b], [se_a, se_a], sig, [1.0, 1.0])
+    assert near["lfc"][0] > even["lfc"][0] and near["weights"][0] > 0.9
+    # one source: the consensus is that source
+    one = weighted_consensus([lfc_a], [se_a], [sig[0]], [0.9])
+    assert np.allclose(one["lfc"], lfc_a) and one["tau2"] == 0.0
+    x = np.array([0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 7.0, 8.0, 9.0, 10.0])
+    assert control_similarity(x, x, np.ones(11, dtype=bool)) == pytest.approx(1.0)
 
 
 def test_pds_and_rescale():
     keep = np.ones(3, dtype=bool)
     pool = {"a": np.array([1.0, 0.0, 0.0]), "b": np.array([0.0, 1.0, 0.0]), "c": np.array([0.0, 0.0, 1.0])}
     assert pds_cosine(np.array([0.9, 0.1, 0.0]), "a", pool, keep) == 1.0
-    assert pds_cosine(np.array([0.0, 0.0, 0.0]), "a", pool, keep) == 0.5
+    assert pds_cosine(np.array([0.0, 0.0, 0.0]), "a", pool, keep) == 0.5      # zero norm: distance 1 to all, all tied
     assert pds_cosine(np.array([0.0, 0.0, 1.0]), "a", pool, keep) == 0.25     # c closer, b tied: mid-rank 1.5 of 2
     assert pds_cosine(np.array([0.0, 0.2, 1.0]), "a", pool, keep) == 0.0      # both others closer
     assert rescale("x", 0.5, 0.5, 0.9) == 0.0 and rescale("x", 0.9, 0.5, 0.9) == 1.0
@@ -244,13 +312,16 @@ def test_bench_ceilings_and_baselines(synthetic):
     # the excluded immediate-early genes are out of the kept DE count
     g4 = hu[(hu["condition"] == "hcg_4h") & (hu["compartment"] == "Granulosa")].iloc[0]
     assert g4["n_de_real_kept"] < g4["n_de_real"]
-    # b0 is a worse fit than the replicate on the DE members wherever there are DE genes; on the
-    # expression member only where the effect is large: the lite replicate is measured at half
-    # depth and carries no jackknife correction, so a small effect can sit below the noise
+    # b0 is a worse fit than the replicate on the DE members wherever there are DE genes, and on the
+    # noise-corrected expression error wherever the effect is large enough to stand above its noise
     with_de = scorable[scorable["n_de_real_kept"] >= 10]
     assert (with_de["b0_de_direction_fidelity"] <= with_de["r_de_direction_fidelity"]).all()
     big = scorable[scorable["n_de_real_kept"] >= 50]
+    big = big.dropna(subset=["b0_expr_mse", "r_expr_mse"])
     assert len(big) >= 2 and (big["b0_expr_mse"] >= big["r_expr_mse"]).all()
+    assert (big["b0_expr_mse"].between(0.7, 1.3)).all()                   # the control copy scores about 1 (preprint 4.2)
+    # the weighted transfer says where its weight went
+    assert iso["b1_mode"] == "weighted" and iso["n_b1_genes_carried"] >= 1
 
 
 def test_scores_are_anchored(synthetic):
@@ -262,8 +333,17 @@ def test_scores_are_anchored(synthetic):
     for m in ("expr_mse", "de_direction_fidelity", "de_sig_jaccard"):
         assert np.allclose(b0[f"s_{m}"].dropna(), 0.0, atol=1e-9)
     assert np.allclose(b0["bundle_score"].dropna(), 0.0, atol=1e-9)
+    # the score proper is per context (a member averaged over the bundles, then rescaled): b0 is 0 there too
+    s0 = pd.read_csv(tables / "scores_b0_summary.csv")
+    assert np.allclose(s0["context_score"].dropna(), 0.0, atol=1e-9)
     # b1 is scored as a model: positive where a source carries the same response
     assert (b1["bundle_score"] > 0).mean() >= 0.75
+    s1 = pd.read_csv(tables / "scores_b1_summary.csv")
+    assert s1.loc[s1["context"] == "OVERALL", "context_score"].iloc[0] > 0
+    # the context-specific part: the transfer recovers none of it by construction (its own slope is 0),
+    # while a replicate recovers about all of it
+    assert "spec_slope" in b1 and np.allclose(b1["spec_slope"].dropna(), 0.0, atol=0.35)
+    assert b1["r_spec_slope"].dropna().between(0.3, 1.7).all() and b1["r_spec_slope"].notna().any()
     # where a transfer source exists the transfer beats the control copy on the DE members
     merged = b1.merge(b0, on="bundle_id", suffixes=("_b1", "_b0"))
     merged = merged[merged["n_real_de_b1"] >= 10]

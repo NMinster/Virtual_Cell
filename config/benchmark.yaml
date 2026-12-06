@@ -59,8 +59,15 @@ t3:
   baseline: b0                     # s is anchored on the control copy (0) and the replicate (1); b1 (transfer) is
                                    # scored like a model and its row is the bar (anchoring on b1 blows the scale up
                                    # wherever the transfer already sits near the ceiling)
-  replicate:
-    expr_mse_depth_correction: 4   # MSE(half A, half B) = 4 x the full-depth pseudobulk variance: r at the noiseless floor
+  anchor_level: context            # Dobin et al. 2026, 3.2: a member is averaged over the context's bundles (the
+                                   # expression error as sum(N) / sum(D)) and THEN rescaled; the per-bundle rescaled
+                                   # values stay in scores_<name>.csv as a diagnostic
+  transfer:                        # b1, pooled the way the 2026 winners pooled their references
+    mode: weighted                 # weighted | simple (the unweighted geometric mean of the first version)
+    similarity_power: 8            # a source weighs by corr(its control profile, this context's) ** 8: 0.99 -> 0.92,
+                                   # 0.95 -> 0.66, 0.90 -> 0.43; fixed here before any model is scored
+  # the expression error is corrected for sampling noise with the delete-one jackknife (Dobin et al. 2026, 4.2), so
+  # the replicate needs no depth correction; the factor rho of that section is not applied (see bench/metrics.py)
 
   # genes excluded from every member, per condition family: the ones that
   # DEFINE the condition and would leak it (Arc excludes the knockdown

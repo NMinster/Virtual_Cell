@@ -112,53 +112,108 @@ context score and the PDS pools, and PDS itself is reported only when
 its pool holds ≥ 5 scored bundles (`pds.min_pool`).
 
 **Members** (six; the `lite` implementation in
-`ovary_fm/bench/metrics.py` follows the published `vcc2026`
-specification and is replaced by `cell-eval2` wherever the two can be
-run side by side):
+`ovary_fm/bench/metrics.py` follows Dobin et al. 2026, "Model evaluation
+metrics of Virtual Cell Challenge 2026", bioRxiv
+10.64898/2026.11.17.767214, section by section, and is replaced by
+`cell-eval2` wherever the two can be run side by side):
 
-| Member | Definition | Direction |
+| Member | Definition (preprint section) | Direction |
 | --- | --- | --- |
-| `pds_cosine` | cosine distance between the predicted and every real pseudobulk delta (group-summed counts → 5 × 10⁴ → log1p, control subtracted) of the compartment's pool; 1 − mid-rank/(n − 1); a zero delta scores 0.5 | higher better |
-| `expr_mse` | mean squared error between predicted and real log pseudobulk | lower better |
-| `de_direction_fidelity` | k / max(n_pred, n_real), k = genes significant in both with the same sign | higher better |
-| `de_direction_reach` | the deepest prefix of the real DE list, ordered by the prediction's \|log2FC\|, with ≥ 90 % sign agreement, over n_real | higher better |
-| `de_sig_jaccard` | Jaccard of the significant sets; empty union = 1 | higher better |
-| `de_lfc_nmae` | Σ\|lfc_pred − lfc_real\| / Σ\|lfc_real\| over the real DE genes; only when ≥ 10 of them remain after exclusions | lower better |
+| `pds_cosine` | 4.1: cosine distance between the predicted effect and every real effect of the compartment's pool (group-summed counts → 5 × 10⁴ → log1p, measured control subtracted); 1 − mid-rank/(n − 1); a zero-norm vector is at distance 1, so a prediction of no effect scores 0.5 | higher better |
+| `expr_mse` | 4.2: the squared distance between the predicted and real log profiles, corrected for sampling noise with the delete-one jackknife, over the corrected squared distance between the real profile and the control: N = ‖x̂ − x‖² − min(Ĉ, C) − C, D = ‖x − x_ctrl‖² − C − C_ctrl, both per gene. A context's value is ΣN / ΣD over its bundles. The control copy scores about 1 and a replicate near 0 | lower better |
+| `de_direction_fidelity` | 5.3: k / max(n_pred, n_real); every gene the prediction calls significant is judged by the sign of its measured fold change, whether or not the real data call it | higher better |
+| `de_direction_reach` | 5.4: the real DE genes ordered by the prediction's adjusted p-value, then p-value, then \|log2FC\|; the deepest prefix with ≥ 90 % correct directions, over n_real | higher better |
+| `de_sig_jaccard` | 5.2: Jaccard of the significant sets; empty union = 1 | higher better |
+| `de_lfc_nmae` | 5.1: Σ\|lfc_pred − lfc_real\| / Σ\|lfc_real\| over the real DE genes; only when ≥ 10 of them remain after exclusions | lower better |
 
-DE: two-sided Wilcoxon rank-sum per gene on CPM (10⁶), genes tested only
-when their mean in the real control cells exceeds 5 CPM, log2 fold change
-on arithmetic means (ε = 10⁻⁹), Benjamini-Hochberg within the bundle at
-0.05; the real control is the comparison group for both the prediction
-and the real cells.
+DE (preprint 5): two-sided Wilcoxon rank-sum per gene on CPM (10⁶),
+normal approximation with tie and continuity corrections, genes tested
+only when their mean in the real control cells exceeds 5 CPM, log2 fold
+change on arithmetic means (ε = 10⁻⁹), Benjamini-Hochberg within the
+bundle at 0.05; the real control is the comparison group for both the
+prediction and the real cells.
 
-**Rescaling.** Every member: s = (u − b0) / (r − b0). b0 is the control
-cells copied (no effect), r the replicate. The expression member is
-clamped to [0, 1], the NMAE member floored at −6, nothing else is
-clipped. Bundle score = mean of the available members; context score =
-mean of its scored bundles; overall = mean over contexts. The scale is
-anchored on b0, not on the transfer baseline, because wherever the
-transfer already sits near the ceiling the denominator r − b1 collapses
-and the scores explode (seen on the first synthetic run); Arc anchors on
-a near-null baseline for the same reason.
+**Rescaling** (preprint 3.2). A member's value for a context is its mean
+over the context's scored bundles (ΣN / ΣD for the expression error);
+that value is rescaled, s = (u − b0) / (r − b0), with b0 and r averaged
+over the same bundles. The expression member is clamped to [0, 1], the
+NMAE member floored at −6, nothing else is clipped. Context score = mean
+of its member scores; overall = mean over contexts. A member on which
+the context's replicate is no better than b0 is left out of that
+context's score and named in the summary: the scale means nothing there.
+The per-bundle rescaled values are kept in `scores_<name>.csv` as a
+diagnostic and decide nothing. The scale is anchored on b0, not on the
+transfer baseline, because wherever the transfer already sits near the
+ceiling the denominator r − b1 collapses and the scores explode (seen on
+the first synthetic run).
+
+**Where this departs from the Challenge, knowingly.**
+
+- *The zero.* Arc's zero is the mean baseline: the mean response over
+  the 4,500 to 6,000 knockdowns screened in a line. An ovarian context
+  has one to five conditions, so no such mean exists, and the zero here
+  is b0, the control cells copied. On the fold-change error the two
+  agree (no change scores exactly 1; Arc's mean baseline 0.99-1.12) and
+  on the expression error nearly so. On direction fidelity they do not:
+  Arc's mean baseline sits at chance, about 0.5, and b0 at 0, so
+  fidelity scores here read higher than on Arc's scale and are not
+  comparable with the Challenge leaderboard. The Challenge's best
+  entries reached 0.19 on fidelity and 0.07 on the Jaccard member; low
+  values on those two are the expected state of the field, not a defect.
+- *The factor ρ* of preprint 4.2, which caps the noise credit of a
+  submission by the variation of its profiles across the perturbations
+  of a line, is not applied (ρ = 1). It needs many perturbations per
+  context and guards against adversarial submissions; the min(Ĉ, C) cap
+  is applied.
+- *Cells and depth.* The Challenge fixes 400 cells per perturbation and
+  thins every line to a common median depth. Here groups are capped at
+  1,000 cells and depth is left as sequenced, so r differs between
+  contexts for technical as well as biological reasons. r is therefore
+  read per context and never compared across contexts.
 
 **Baselines.** b0 = the control cells copied: 0 on every member by
-construction. b1 = retrieval and transfer: the per-gene fold change of
-the same condition family in other datasets (the nearest time point when
-both carry one; the source's significant genes only, 1.0 elsewhere;
-geometric mean over sources), applied to this context's control cells
-and Poisson-resampled. b1 is scored exactly like a model and its row is
-the bar: where b1 exists a model must exceed b1's score, where it does
-not a model must exceed 0.
+construction. b1 = retrieval and transfer: the per-gene log2 fold change
+of the same condition family in other datasets (the nearest time point
+when both carry one), pooled gene by gene with weight
+sim_s⁸ / (se_sg² + τ²), where sim_s is the correlation between the
+source's control profile and this context's, se_sg the standard error of
+the source's estimate (delta method on the two means) and τ² the
+between-source variance (DerSimonian-Laird per gene, summarised by its
+median). A gene is carried when the pooled estimate passes
+Benjamini-Hochberg at 0.05 and at least one source called it significant
+itself; every other gene keeps a fold change of 1. The carried fold
+changes are applied to this context's control cells and
+Poisson-resampled. With one source the pooled estimate is that source's.
+This is the shape of all three winning entries of the 2026 Challenge
+(weighted transfer of measured responses, adapted with the control cells
+only), reduced to what one to three sources can support. b1 is scored
+exactly like a model and its row is the bar: where b1 exists a model
+must exceed b1's score, where it does not a model must exceed 0.
+
+**The context-specific part** (a diagnostic, reported for every model
+and every bundle with a b1, deciding nothing). Over the genes that
+respond in the real data, with m the pooled response of the other
+datasets, y the measured and p the predicted log2 fold change, the slope
+of (p − m) on (y − m) through the origin. It is 0 for b1 by
+construction and about 1 for a replicate (reported as `r_spec_slope`).
+The 2026 Challenge's own analysis found 0.02 to 0.13 for its ten best
+entries against 1.02 for a replicate: current models return what a
+cross-context average would. An ovary model that only matches b1 has
+learned nothing about the ovary that the other datasets did not already
+say; this number is where that would show.
 
 **Replicate.** The real perturbed cells are split into two halves five
 times (seeds 0-4); the halves follow animals whenever a group has ≥ 2
 animals, otherwise cells, and the ceilings table says which. Half A is
 scored as a submission against half B with each half's own control cells;
-r is the mean over seeds and its spread is reported. For the expression
-member the half-vs-half error is divided by 4 (it is the sum of two
-half-depth variances, each twice the full group's), so r is the
-noiseless full-depth floor; the DE members keep the half-depth value,
-which is conservative.
+r is the mean over seeds and its spread is reported. For the fold-change
+error only the fold changes come from the halves; the gene set and the
+denominator come from the full reference (preprint 3.2). The jackknife
+correction makes the expression error of a replicate independent of
+depth, so no depth correction is applied. Where the halves follow
+animals, r carries the between-animal variation, which the jackknife
+(a within-group, between-cell estimate) does not remove: that is the
+intended biological ceiling.
 
 **Excluded genes** (removed from every member; frozen lists):
 
@@ -243,6 +298,9 @@ scANVI rows, the data-size and species curves, and every deviation.
 | Date | Section | Change | Reason | Scores seen before the change? |
 | --- | --- | --- | --- | --- |
 | 2026-11-04 | all | file created as a draft | — | no |
+| 2026-12-06 | §4 members, rescaling, replicate | the scorer brought into line with Arc's metrics preprint (Dobin et al. 2026, posted 2026-11-23): `expr_mse` is now the jackknife-corrected error over the corrected effect size (the ÷ 4 depth correction is withdrawn); direction fidelity judges every predicted call by the measured sign, not only the calls shared with the real data; direction reach orders by the prediction's adjusted p-value before its fold change; the replicate's fold-change error takes its gene set and denominator from the full reference; a zero-norm effect is at cosine distance 1; members are rescaled per context after averaging over bundles, not bundle by bundle; a member whose replicate is no better than b0 leaves that context's score. Three departures are stated instead of hidden: the zero is b0 not a mean baseline, ρ is not applied, cells and depth are not fixed | the first version was written from a summary of the specification before the preprint existed; reading the preprint found five differences | the ceilings of two partial runs (four datasets on 2026-11-05, Isola alone on 2026-12-02); no model has been scored |
+| 2026-12-06 | §4 baselines | b1 changed from an unweighted geometric mean of the sources' significant fold changes to an inverse-variance, random-effects pooled estimate weighted by control-profile similarity (power 8); `transfer.mode: simple` keeps the first version runnable | the 2026 Challenge wrap-up (2026-11-19): all three winning entries were weighted reference transfers and Arc concluded that how reference data are transferred matters at least as much as architecture; a bar set by the naive version would flatter any model | as above; b1 has not yet been computed on real data with more than zero sources |
+| 2026-12-06 | §4 diagnostic | the context-specific slope added, reported and not scored | the same wrap-up: the ten best entries recovered 2 to 13 % of the line-specific response against 102 % for a replicate, which is the claim an ovary-specific model has to answer | as above |
 | 2026-11-18 | §4 contexts | added, from the literature sweep in `plan_update_2026-11-18.md` §2.4: `benayoun_vcd_{3mo,10mo}_{30d,90d}` (chemical_menopause), `benayoun_foxl2_{4mo,9mo}` (genotype; `Foxl2` excluded), `benayoun_ageing_20mo` (ageing), `chemo_poi` (new family `chemotherapy`: busulfan + cyclophosphamide, 3 d and 21 d), `dhea_pcos` (drug) | the datasets exist and were not known on 2026-11-04; the file is still a draft | no (no real data scored yet) |
 | 2026-11-19 | §1, §5, §6 | H6 / KR6 added (Δt-conditioned transition, multi-step consistency, held-out intermediate time points, margin 0.05); §5 rewritten to describe the one model with its three prompt configurations | the corpus now has five time-course families; a time-rollable model is the stated goal (plan_update §2.5) | no |
 | 2026-11-18 | §5 arms | the T3 condition head is the in-context set model (query = control cells, prompt = condition token **or** condition cells) as the first design, not the second; a condition token is the degenerate prompt. Arc Stack (zero-shot, mouse via orthologs) joins arm Z. Arm A (scPRINT-2 continued pretraining) and the spatial arm (H5 / KR5) are deferred past 2027-05 and are not trained before the freeze | Stack (Jan 2026) showed in-context condition transfer works and is trainable; GPL/licence and the intern deadline for arm A and the spatial arm | no |

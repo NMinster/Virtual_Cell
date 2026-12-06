@@ -44,7 +44,7 @@ the Census, which is why the plan starts with curation.
 | `harmonise` | the QC shards + `config/crosswalk.yaml` | `data/corpus/corpus.h5ad` (pooled), `heldout_<dataset>.h5ad`; `tables/harmonise/manifest.csv`, `crosswalk_review.csv` (the table for the lab), `composition_by_dataset.csv` |
 | `bench` | the corpus + `config/benchmark.yaml` | the T3 bundles (`results/bench/bundles/`, `reference.json`), the real DE tables, **`tables/bench/ceilings.csv`**: b0, b1 and the cross-animal replicate r per member, per (context, condition, compartment) |
 | `predict --model b0\|b1\|stub` | the bundles | `results/predictions/<model>.h5ad` |
-| `score --pred PATH --name NAME` | a prediction + the bundles | `tables/bench/scores_<name>.csv`, `_summary.csv`: the six members rescaled 0 = baseline, 1 = replicate (`--scorer cell-eval2` wraps Arc's scorer, untested) |
+| `score --pred PATH --name NAME` | a prediction + the bundles | `tables/bench/scores_<name>.csv`, `_summary.csv`: the six members of Arc's 2026 metrics preprint, rescaled per context so 0 = the control copied and 1 = the replicate, plus the context-specific slope (`--scorer cell-eval2` wraps Arc's scorer, untested) |
 | `t1 [--rep embedding.parquet]` | the corpus | `tables/bench/t1_<name>.csv`, `_per_type.csv`: leave-one-atlas-out macro-F1 and rare-type F1 |
 | `fm --tool stub\|scprint2\|uce\|transcriptformer` | the corpus | `results/fm/<model>/embedding.parquet` + provenance (the zero-shot arm; the real-model branches are ported untested from Mouse_Compensatory) |
 | `fm-compare` | every embedding found | `tables/bench/fm_compare.csv` |
@@ -87,6 +87,23 @@ docs/            the memos and the tracked data tables
 
 `data/`, `results/`, `logs/`, `research_notes/` and `reports/` are not
 tracked (see `.gitignore`); the memos under `docs/` are.
+
+## What the 2026 Challenge found, and what changed here
+
+The results came out on 19 November 2026
+([wrap-up](https://arcinstitute.org/news/virtual-cell-challenge-2026-wrap-up);
+[metrics preprint](https://www.biorxiv.org/content/10.64898/2026.11.17.767214)).
+The best entry covered 44 % of the distance from the context mean to a
+replicate. All three winners transferred responses measured in other
+cell lines, weighted by noise and by how similar the control cells
+were; second place used public data only; and the ten best entries
+recovered 2 to 13 % of the response that is specific to a cell line.
+Three things follow in this repo: the transfer baseline b1 is now a
+weighted pooled estimate of that kind, so the bar is the method that
+won; the scorer follows the preprint section by section, with its three
+departures stated in the preregistration; and every score table carries
+the context-specific slope, the number an ovary-specific model exists to
+move.
 
 ## The Challenge, as the template
 

@@ -59,6 +59,26 @@ the ooph vs sham analysis itself (that dataset is a held-out test
 context, not training data); any in vivo perturbation experiment (an
 option for the lab, raised in section 9, not a dependency).
 
+**Update, 6 December 2026: the Challenge's results.** Arc published the
+2026 results on 19 November and the metrics preprint on 23 November. The
+winning entry (Illumina) scored 0.440 and was a random-effects
+meta-analysis of responses measured in other cell lines; second place
+(two independent researchers, 0.335) trained from scratch on 222 public
+datasets; third (Xaira, 0.326) used a foundation model only to choose
+and scale measured reference effects. Arc's own analysis: the ten best
+entries predicted nearly the same response in every line and recovered
+2 to 13 % of the line-specific component, against 102 % for a replicate;
+they called 120 to 4,200 genes significant where the data show 22 to 44;
+and the best Jaccard score was 0.07. For this plan that means (i) the
+retrieval-and-transfer baseline is the method to beat, and it has been
+upgraded to the weighted form so the bar is honest; (ii) harmonised
+public data, the corpus of phase 1, is where a small group can be
+competitive; (iii) the claim of section 6, condition and context
+coverage, is now measured directly by the context-specific slope in
+every score table; (iv) kill rule KR2 stands as written and has become
+harder to pass. Details in `preregistration.md`, section 4 and the
+deviations log.
+
 ## 1. Goals, ranked, and what each is worth alone
 
 | # | Goal | Deliverable | Worth publishing if the model fails? |

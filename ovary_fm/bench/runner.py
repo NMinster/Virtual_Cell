@@ -12,8 +12,12 @@ table lists all of it, including the bundles that fall below the gates.
 A prediction object is an .h5ad of integer counts with obs ``bundle_id``;
 ``score`` computes the six members for every bundle it covers, rescales
 each against the bundle's baseline and replicate, and aggregates: bundle
-score = mean of the available members, context score = mean over its
-bundles, overall = mean over contexts.
+bundle. The score follows the Challenge's own arithmetic (Dobin et al. 2026,
+section 3.2): a member's value for a context is its mean over the context's
+bundles (the ratio of sums for the expression error), that value is rescaled
+against the context's b0 and replicate, the context score is the mean of its
+six member scores and the overall score the mean over contexts. The
+per-bundle rescaled values stay in the table as a diagnostic.
 """
 
 from __future__ import annotations
@@ -28,7 +32,8 @@ import scipy.sparse as sp
 from ..config import results_dir, slug, tables_dir, write_provenance
 from ..io import corpus_path, datasets, heldout_path
 from . import baselines
-from .metrics import MEMBERS, de_members, de_table, expr_mse, pds_cosine, pseudobulk_log, rescale
+from .metrics import (MEMBERS, de_members, de_table, expr_error_parts, expr_ratio, jackknife_noise, pds_cosine,
+                      pseudobulk_log, rescale, specificity)
 
 
 # --- loading the corpus by dataset -------------------------------------------------------
@@ -112,9 +117,10 @@ def build(cfg):
     pds_target = float(t3.get("pds", {}).get("target_sum", 5e4))
     min_pool = int(t3.get("pds", {}).get("min_pool", 5))
     min_signal = int(t3.get("min_de_genes_to_score", 5))
-    # MSE(half A, half B) = Var(A) + Var(B) = 4 x the variance of the full-depth pseudobulk, so a
-    # noiseless prediction of the full group sits at a quarter of the half-vs-half error
-    depth_corr = float((t3.get("replicate") or {}).get("expr_mse_depth_correction", 4.0))
+    transfer = t3.get("transfer") or {}
+    transfer_mode = str(transfer.get("mode", "weighted"))
+    sim_power = float(transfer.get("similarity_power", 8.0))
+    lfc_cap = float(np.log2(baselines.FC_CLIP[1]))
     max_cells = t3.get("max_cells_per_group")
     max_cells = int(max_cells) if max_cells else None
 
@@ -207,6 +213,11 @@ def build(cfg):
         # retrieval-and-transfer recipe pools tested summaries, not every gene's noisy ratio)
         fc_all = baselines.fold_change(real["mean_cpm_group"].to_numpy(), real["mean_cpm_control"].to_numpy())
         b["_fc_real"] = np.where(real["sig"].to_numpy(), fc_all, 1.0)
+        b["_lfc_real"] = np.clip(real["lfc"].to_numpy(), -lfc_cap, lfc_cap)
+        b["_se_real"] = np.where(real["tested"].to_numpy(), real["lfc_se"].to_numpy(), np.inf)
+        # the sampling noise of the two measured profiles (the expression error's correction)
+        b["_c_ctrl"] = jackknife_noise(ctrl.X, keep, pds_target)
+        b["_c_real"] = jackknife_noise(pert.X, keep, pds_target)
         b["n_de_real"] = int(real["sig"].sum())
         b["n_de_real_kept"] = int((real["sig"].to_numpy() & keep).sum())
         b["gate_nmae"] = bool(b["n_de_real_kept"] >= nmae_min)
@@ -220,7 +231,24 @@ def build(cfg):
         sources = baselines.pick_sources(b, scorable)
         b["b1_sources"] = [s["bundle_id"] for s in sources]
         b["n_b1_sources"] = len(sources)
-        b["_fc_b1"] = baselines.combine_fold_changes([s["_fc_real"] for s in sources]) if sources else None
+        b["b1_mode"] = transfer_mode if sources else ""
+        b["_fc_b1"], b["_lfc_b1"] = None, None
+        if not sources:
+            continue
+        if transfer_mode == "simple":
+            b["_fc_b1"] = baselines.combine_fold_changes([s["_fc_real"] for s in sources])
+            b["_lfc_b1"] = np.mean(np.vstack([s["_lfc_real"] for s in sources]), axis=0)
+            continue
+        sims = [baselines.control_similarity(s["_pb_ctrl"], b["_pb_ctrl"], b["_keep"]) for s in sources]
+        cons = baselines.weighted_consensus([s["_lfc_real"] for s in sources], [s["_se_real"] for s in sources],
+                                            [s["_real_de"]["sig"].to_numpy() for s in sources], sims,
+                                            sim_power=sim_power, fdr=float(de_cfg.get("fdr", 0.05)))
+        b["_lfc_b1"] = cons["lfc"]                       # every gene: the "what the other datasets show" reference
+        b["_fc_b1"] = np.clip(np.where(cons["carried"], 2.0 ** cons["lfc"], 1.0), *baselines.FC_CLIP)
+        b["b1_source_similarity"] = [round(float(v), 4) for v in sims]
+        b["b1_source_weights"] = [round(float(v), 4) for v in cons["weights"]]
+        b["b1_tau2"] = float(cons["tau2"])
+        b["n_b1_genes_carried"] = int(cons["carried"].sum())
 
     # the pools for PDS: the SCORED bundles of a compartment
     pools = {}
@@ -245,6 +273,7 @@ def build(cfg):
             u1 = {m: np.nan for m in MEMBERS}
         # r: half A as the submission, half B as the reference, per seed
         rs = {m: [] for m in MEMBERS}
+        rN, rD, rspec = [], [], []
         for seed in range(n_splits):
             col = f"split_{seed}"
             cA = ctrl[ctrl.obs[col] == "A"]
@@ -258,8 +287,15 @@ def build(cfg):
             deB = de_table(pB.X, cB.X, genes, de_cfg, tested_mask=tested)
             pbA, pbB = pseudobulk_log(pA.X, pds_target), pseudobulk_log(pB.X, pds_target)
             pb_cA, pb_cB = pseudobulk_log(cA.X, pds_target), pseudobulk_log(cB.X, pds_target)
-            vals = de_members(deA, deB, keep, purity, nmae_min)
-            vals["expr_mse"] = expr_mse(pbA, pbB, keep)
+            vals = de_members(deA, deB, keep, purity, nmae_min, full_de=real)
+            N, D = expr_error_parts(pbA, pbB, pb_cB, keep, jackknife_noise(pA.X, keep, pds_target),
+                                    jackknife_noise(pB.X, keep, pds_target), jackknife_noise(cB.X, keep, pds_target))
+            vals["expr_mse"] = expr_ratio(N, D)
+            rN.append(N)
+            rD.append(D)
+            if b["_lfc_b1"] is not None:
+                rspec.append(specificity(deA["lfc"].to_numpy(), deB["lfc"].to_numpy(), b["_lfc_b1"],
+                                         real["sig"].to_numpy() & keep)["spec_slope"])
             # the pool for the replicate's PDS is the B halves of every bundle in the compartment
             poolB = {}
             for p in members_of_pool:
@@ -274,12 +310,17 @@ def build(cfg):
             b[f"b0_{m}"] = u0[m]
             b[f"b1_{m}"] = u1[m]
             arr = np.asarray([v for v in rs[m] if v is not None and not np.isnan(v)], dtype=float)
-            if m == "expr_mse" and arr.size:
-                b["r_expr_mse_half_depth"] = float(arr.mean())
-                arr = arr / depth_corr
             b[f"r_{m}"] = float(arr.mean()) if arr.size else np.nan
             b[f"r_{m}_sd"] = float(arr.std(ddof=0)) if arr.size else np.nan
             b[f"r_{m}_n"] = int(arr.size)
+        # the parts of the expression error: a context's value is sum(N) / sum(D) (preprint 4.2)
+        b["expr_D"] = u0["expr_D"]
+        b["b0_expr_N"] = u0["expr_N"]
+        b["b1_expr_N"] = u1.get("expr_N", np.nan)
+        b["r_expr_N"] = float(np.nanmean(rN)) if rN else np.nan
+        b["r_expr_D"] = float(np.nanmean(rD)) if rD else np.nan
+        spec = [v for v in rspec if v is not None and not np.isnan(v)]
+        b["r_spec_slope"] = float(np.mean(spec)) if spec else np.nan
         print(f"  {b['bundle_id']}: control {b['n_control']} / perturbed {b['n_pert']} cells, "
               f"{b['n_animals_control']}+{b['n_animals_pert']} animals ({b['replicate_level']}), "
               f"{b['n_de_real']} DE genes ({b['n_de_real_kept']} kept; {'scored' if b['scored'] else 'below the signal gate'}); "
@@ -294,9 +335,12 @@ def build(cfg):
     fc_frame = pd.DataFrame({b["bundle_id"]: b["_fc_b1"] for b in scorable if b["_fc_b1"] is not None},
                             index=genes)
     fc_frame.to_parquet(out_dir / "b1_fold_changes.parquet")
+    pd.DataFrame({b["bundle_id"]: b["_lfc_b1"] for b in scorable if b["_lfc_b1"] is not None},
+                 index=genes).to_parquet(out_dir / "b1_consensus_lfc.parquet")
     public = [{k: v for k, v in b.items() if not k.startswith("_")} for b in bundles]
     reference = {"genes": list(genes), "members": MEMBERS, "n_splits": n_splits, "base_seed": base_seed,
                  "bundles": public, "skipped_contexts": skipped,
+                 "noise": {b["bundle_id"]: {"c_ctrl": b["_c_ctrl"], "c_real": b["_c_real"]} for b in scorable},
                  "pools": {c: [p["bundle_id"] for p in ps] for c, ps in pools.items()},
                  "pool_keep": {c: [bool(v) for v in np.logical_and.reduce([p["_keep"] for p in ps])] for c, ps in pools.items()},
                  "keep": {b["bundle_id"]: [bool(v) for v in b["_keep"]] for b in scorable}}
@@ -332,7 +376,10 @@ def _members_for(X_pred, X_ctrl, genes, de_cfg, real, b, pool, pool_keep, purity
     pred_de = de_table(X_pred, X_ctrl, genes, de_cfg, tested_mask=real["tested"].to_numpy())
     vals = de_members(pred_de, real, keep, purity, nmae_min)
     pb_pred = pseudobulk_log(X_pred, pds_target)
-    vals["expr_mse"] = expr_mse(pb_pred, b["_pb_real"], keep)
+    N, D = expr_error_parts(pb_pred, b["_pb_real"], b["_pb_ctrl"], keep, jackknife_noise(X_pred, keep, pds_target),
+                            b["_c_real"], b["_c_ctrl"])
+    vals["expr_N"], vals["expr_D"] = N, D
+    vals["expr_mse"] = expr_ratio(N, D)
     vals["pds_cosine"] = pds_cosine(pb_pred - b["_pb_ctrl"], b["bundle_id"], pool, pool_keep, min_pool)
     return vals
 
@@ -412,6 +459,9 @@ def score(cfg, pred_path: Path, name: str, scorer: str = "lite") -> pd.DataFrame
     for comp, ids in reference["pools"].items():
         pool_keep[comp] = np.asarray(reference["pool_keep"][comp], dtype=bool)
 
+    consensus_path = results_dir(cfg, "bench", "bundles") / "b1_consensus_lfc.parquet"
+    consensus = pd.read_parquet(consensus_path) if consensus_path.exists() else pd.DataFrame(index=genes)
+    noise = reference.get("noise") or {}
     rows = []
     ids = pred.obs["bundle_id"].astype(str).to_numpy()
     for bid, item in bundles.items():
@@ -426,13 +476,23 @@ def score(cfg, pred_path: Path, name: str, scorer: str = "lite") -> pd.DataFrame
         vals = de_members(pred_de, real, keep, purity, nmae_min)
         pb_c, pb_r = pb_cache[bid]
         pb_p = pseudobulk_log(X_pred, pds_target)
-        vals["expr_mse"] = expr_mse(pb_p, pb_r, keep)
+        c = noise.get(bid) or {"c_real": jackknife_noise(item["pert"].X, keep, pds_target),
+                               "c_ctrl": jackknife_noise(item["ctrl"].X, keep, pds_target)}
+        N, D = expr_error_parts(pb_p, pb_r, pb_c, keep, jackknife_noise(X_pred, keep, pds_target),
+                                c["c_real"], c["c_ctrl"])
+        vals["expr_mse"] = expr_ratio(N, D)
         comp = meta["compartment"]
         vals["pds_cosine"] = pds_cosine(pb_p - pb_c, bid, pool_delta[comp], pool_keep.get(comp, keep), min_pool)
         row = {"bundle_id": bid, "context": meta["context"], "dataset": meta["dataset"], "family": meta["family"],
                "condition": meta["condition"], "compartment": comp, "n_pred_cells": int(mask.sum()),
                "n_pert": meta["n_pert"], "n_control": meta["n_control"], "replicate_level": meta.get("replicate_level"),
-               "gate_nmae": meta.get("gate_nmae"), "n_pred_de": vals["n_pred_de"], "n_real_de": vals["n_real_de"]}
+               "gate_nmae": meta.get("gate_nmae"), "n_pred_de": vals["n_pred_de"], "n_real_de": vals["n_real_de"],
+               "expr_N": N, "expr_D": D}
+        # the context-specific part: only where other datasets say what the shared response is
+        if bid in consensus.columns:
+            row.update(specificity(pred_de["lfc"].to_numpy(), real["lfc"].to_numpy(),
+                                   consensus[bid].reindex(genes).to_numpy(), real["sig"].to_numpy() & keep))
+            row["r_spec_slope"] = meta.get("r_spec_slope")
         # the scale is anchored on b0 (the control copied: 0) and the replicate (1); b1 is scored
         # like any model and its row is the bar a model has to clear (docs/preregistration.md 4)
         row["b1_available"] = bool(meta.get("n_b1_sources", 0) > 0 and not _isnan(meta.get("b1_expr_mse")))
@@ -440,32 +500,77 @@ def score(cfg, pred_path: Path, name: str, scorer: str = "lite") -> pd.DataFrame
         for m in MEMBERS:
             u = vals[m]
             row[f"u_{m}"] = u
+            row[f"b0_{m}"], row[f"r_{m}"] = meta.get(f"b0_{m}"), meta.get(f"r_{m}")
             s = rescale(m, u, meta.get(f"b0_{m}"), meta.get(f"r_{m}"), clamp)
             row[f"s_{m}"] = s
             if not _isnan(s):
                 ss.append(s)
         row["n_members"] = len(ss)
         row["members_positive"] = int(sum(1 for s in ss if s > 0))
-        row["bundle_score"] = float(np.mean(ss)) if ss else np.nan
+        row["bundle_score"] = float(np.mean(ss)) if ss else np.nan        # a diagnostic; the score is per context
+        for k in ("b0_expr_N", "r_expr_N", "r_expr_D"):
+            row[k] = meta.get(k)
         rows.append(row)
     if not rows:
         raise ValueError("the prediction covers none of the scored bundles")
     frame = pd.DataFrame(rows)
     tables = tables_dir(cfg, "bench")
     frame.to_csv(tables / f"scores_{slug(name)}.csv", index=False)
-    summary = frame.groupby("context", as_index=False).agg(n_bundles=("bundle_id", "size"),
-                                                           context_score=("bundle_score", "mean"),
-                                                           members_positive=("members_positive", "mean"))
+    summary = pd.DataFrame([_context_score(ctx, part, clamp) for ctx, part in frame.groupby("context", sort=False)])
     summary["model"] = name
     overall = float(summary["context_score"].mean())
-    summary.loc[len(summary)] = {"context": "OVERALL", "n_bundles": int(frame.shape[0]), "context_score": overall,
-                                 "members_positive": float(frame["members_positive"].mean()), "model": name}
+    total = {"context": "OVERALL", "n_bundles": int(frame.shape[0]), "context_score": overall,
+             "members_positive": float(summary["members_positive"].mean()), "model": name}
+    for col in [f"s_{m}" for m in MEMBERS] + ["spec_slope", "r_spec_slope", "spec_cos_pred_real", "spec_cos_transfer_real"]:
+        if col in summary:
+            total[col] = float(summary[col].mean())
+    summary.loc[len(summary)] = total
     summary.to_csv(tables / f"scores_{slug(name)}_summary.csv", index=False)
     print(f"  {name}: overall {overall:.3f} over {summary.shape[0] - 1} context(s), {frame.shape[0]} bundle(s)")
     for _, r in summary.iterrows():
-        print(f"    {r['context']:<28} {r['context_score']:.3f}  (members > 0: {r['members_positive']:.1f} of 6)")
+        flag = r.get("members_unanchored")
+        print(f"    {r['context']:<28} {r['context_score']:.3f}  (members > 0: {r['members_positive']:.1f} of 6)"
+              + (f"  [replicate no better than the control copy on: {flag}]" if isinstance(flag, str) and flag else ""))
     print(f"  -> {tables / f'scores_{slug(name)}.csv'}")
     return frame
+
+
+def _context_score(ctx: str, part: pd.DataFrame, clamp: dict) -> dict:
+    """One context, the Challenge's way: each member's value averaged over the bundles, then
+    rescaled between the context's b0 and replicate; the expression error as a ratio of sums."""
+    out = {"context": ctx, "n_bundles": int(part.shape[0])}
+    ss = []
+    for m in MEMBERS:
+        cols = part[[f"u_{m}", f"b0_{m}", f"r_{m}"]].apply(pd.to_numeric, errors="coerce")
+        if m == "expr_mse":
+            parts = part[["expr_N", "expr_D", "b0_expr_N", "r_expr_N", "r_expr_D"]].apply(pd.to_numeric, errors="coerce").dropna()
+            if parts.empty or parts["expr_D"].sum() <= 0 or parts["r_expr_D"].sum() <= 0:
+                u = b = r = np.nan
+            else:
+                u = parts["expr_N"].sum() / parts["expr_D"].sum()
+                b = parts["b0_expr_N"].sum() / parts["expr_D"].sum()
+                r = parts["r_expr_N"].sum() / parts["r_expr_D"].sum()
+        else:
+            cols = cols.dropna()
+            u, b, r = (cols[c].mean() if len(cols) else np.nan for c in cols.columns)
+        # the scale means something only if a replicate beats the control copy (preprint 3.2, after
+        # Schafer et al.); where it does not, the member is left out of this context and said so
+        lower_better = m in ("expr_mse", "de_lfc_nmae")
+        anchored = not (_isnan(float(b)) or _isnan(float(r))) and ((r < b) if lower_better else (r > b))
+        s = rescale(m, float(u), float(b), float(r), clamp) if anchored else np.nan
+        out[f"u_{m}"], out[f"s_{m}"] = u, s
+        if not anchored and not (_isnan(float(b)) or _isnan(float(r))):
+            out["members_unanchored"] = (out.get("members_unanchored", "") + " " + m).strip()
+        if not _isnan(s):
+            ss.append(s)
+    out["n_members"] = len(ss)
+    out["members_positive"] = int(sum(1 for s in ss if s > 0))
+    out["context_score"] = float(np.mean(ss)) if ss else np.nan
+    for col in ("spec_slope", "r_spec_slope", "spec_cos_pred_real", "spec_cos_transfer_real"):
+        if col in part:
+            v = pd.to_numeric(part[col], errors="coerce").dropna()
+            out[col] = float(v.mean()) if len(v) else np.nan
+    return out
 
 
 def _isnan(v) -> bool:
