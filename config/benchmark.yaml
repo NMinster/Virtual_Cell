@@ -188,6 +188,15 @@ t3:
       perturbed: [dhea]
 
 # --- the margins and kill rules (docs/preregistration.md) ---------------------
+# The pooled animal-level response: for a condition family and a compartment, what the animals
+# of every dataset agree on (ovary_fm/bench/consensus.py; tables/consensus/). A result in itself.
+consensus:
+  min_datasets: 2                  # a gene is "reproducible" only when at least two DATASETS tested it
+  top_n: 15                        # genes listed per direction in summary.csv and the report
+  time_windows:                    # a family whose conditions are time points is pooled per window (hours, lo < t <= hi)
+    ovulation: {early_3_6h: [0, 6], late_9_12h: [6, 48]}
+  exclude_contexts: []             # e.g. [schuh_ovulation_invitro] to keep cultured follicles out of the biology table
+
 margins:
   t1_macro_f1: 0.02
   t1_rare_f1: 0.05

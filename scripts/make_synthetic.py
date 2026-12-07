@@ -268,6 +268,8 @@ def write_side_files(out: Path, specs: list[dict]):
             if spec.get("layout") == "geo_csv":
                 entry["animal_regex"] = r"_((?:young|old)_\d+)_"           # two libraries per animal
                 entry["assay_patterns"] = [{"pattern": "PlateSeq", "value": "Smart-seq2"}, {"pattern": "10X", "value": "10x 3'"}]
+                # the synthetic "plate" cells are ordinary small cells: lower the picked-oocyte gene floor for them
+                entry["qc"] = {"plate": {"assays": ["Smart-seq2"], "min_genes": 100}}
         if spec.get("age_days"):
             entry["condition"]["age_days"] = spec["age_days"]
         if spec.get("time_h"):

@@ -273,6 +273,14 @@ def qc_one(cfg, entry: dict):
               f"{tells['median_pct_mito']:.2f} %, Malat1 share {tells['median_share_nuclear']:.3f}){flag}")
     for col in metrics.columns:
         adata.obs[col] = metrics[col].to_numpy()
+    # the authors' own verdict, read before the schema replaces the deposit's columns
+    author_masks = []
+    for col, wanted in (entry.get("keep_where") or {}).items():
+        if col not in adata.obs:
+            print(f"  !! keep_where: {col!r} is not an obs column; ignored")
+            continue
+        wanted = [str(w) for w in (wanted if isinstance(wanted, (list, tuple)) else [wanted])]
+        author_masks.append((f"authors' filter: {col} in {wanted}", adata.obs[col].astype(str).isin(wanted).to_numpy()))
     apply_schema(adata, entry, modality)
     for col in metrics.columns:
         adata.obs[col] = metrics[col].to_numpy()
@@ -288,19 +296,32 @@ def qc_one(cfg, entry: dict):
                       "removed": before - int(keep.sum())})
 
     obs = adata.obs
+    for label, mask in author_masks:
+        step(label, mask)
+    # plate libraries (full-length reads from hand-picked cells: a few dozen large oocytes with
+    # millions of reads and 10,000-16,000 genes each) are not droplets: the gene ceiling and the
+    # MAD bounds, both built for droplets, would delete them
+    plate_spec = q.get("plate") or {}
+    plate = obs["assay"].astype(str).isin([str(a) for a in plate_spec.get("assays", [])]).to_numpy()
+    if plate.any():
+        print(f"  {int(plate.sum()):,} cells from plate libraries ({sorted(obs['assay'][plate].astype(str).unique())}): "
+              f"no gene ceiling, no MAD bounds, min_genes {plate_spec.get('min_genes', q['min_genes'])}")
     if calling_rows:
         steps.append({"step": "cell calling (knee, raw matrix)", "cells_before": int(sum(r["barcodes"] for r in calling_rows)),
                       "cells_after": adata.n_obs, "removed": int(sum(r["barcodes"] for r in calling_rows)) - adata.n_obs})
     step(f"min_counts >= {q['min_counts']}", obs["total_counts"].to_numpy() >= q["min_counts"])
-    step(f"min_genes >= {q['min_genes']}", obs["n_genes"].to_numpy() >= q["min_genes"])
-    step(f"max_genes <= {q['max_genes']}", obs["n_genes"].to_numpy() <= q["max_genes"])
+    floor = np.where(plate, float(plate_spec.get("min_genes", q["min_genes"])), float(q["min_genes"]))
+    step(f"min_genes >= {q['min_genes']}", obs["n_genes"].to_numpy() >= floor)
+    step(f"max_genes <= {q['max_genes']} (droplets only)", (obs["n_genes"].to_numpy() <= q["max_genes"]) | plate)
     cap = q["max_mito_pct"][modality]
     step(f"mito <= {cap} % ({modality})", obs["pct_mito"].to_numpy() <= cap)
     if q["mad"].get("enabled", True):
         n_mads = float(q["mad"].get("n_mads", 3))
         mask = np.ones(adata.n_obs, dtype=bool)
-        for animal in obs["animal"].unique():
-            idx = np.where((obs["animal"] == animal).to_numpy() & keep)[0]
+        # per library: an animal sequenced as a droplet run and a plate is two distributions
+        library = obs["animal"].astype(str) + "|" + obs["assay"].astype(str)
+        for lib in library.unique():
+            idx = np.where((library == lib).to_numpy() & keep & ~plate)[0]
             if len(idx) < 20:
                 continue
             for col in ("total_counts", "n_genes"):

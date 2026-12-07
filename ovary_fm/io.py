@@ -237,6 +237,19 @@ def _read_geo_sample(prefix: str, g: dict):
         barcodes = pd.read_csv(g["barcodes"], sep="\t", header=None, dtype=str)[0].astype(str)
         a = ad.AnnData(X=X, obs=pd.DataFrame(index=pd.Index(barcodes.to_numpy())), var=var)
     a.var_names_make_unique()
+    # a per-sample table beside the matrix (<prefix>_Metadata.csv.gz: the authors' labels, their
+    # QC verdict, the age): joined on the cell id as the deposit writes it
+    anchor = g.get("csv") or g.get("h5") or g.get("matrix")
+    if anchor is not None:
+        side = [f for f in sorted(Path(anchor).parent.glob(f"{prefix}*"))
+                if f.is_file() and f != anchor and "meta" in f.name.lower()
+                and f.name.lower().endswith((".csv", ".csv.gz", ".tsv", ".tsv.gz", ".txt", ".txt.gz"))]
+        if side:
+            table = read_metadata_table(side[0])
+            table.index = table.index.astype(str)
+            hit = int(a.obs_names.isin(table.index).sum())
+            print(f"  sample {prefix}: metadata {side[0].name}, {table.shape[1]} columns, {hit:,} / {a.n_obs:,} cells matched")
+            a.obs = a.obs.join(table, how="left", rsuffix="_meta")
     a.obs["gsm_sample"] = prefix
     a.obs_names = pd.Index([f"{prefix}_{b}" for b in a.obs_names.astype(str)])
     return a

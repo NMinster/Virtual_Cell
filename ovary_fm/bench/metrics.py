@@ -262,18 +262,20 @@ def de_table(X_group, X_control, genes, de_cfg: dict, tested_mask: np.ndarray | 
             tested_mask = mean_c > float(de_cfg.get("min_cpm_control", 5.0))
         lfc = np.log2((mean_g + eps) / (mean_c + eps))
         pvals, padj, se = np.ones(len(genes)), np.ones(len(genes)), np.full(len(genes), np.inf)
+        lfc_animal = np.full(len(genes), np.nan)
         if mode == "animal":
             Y1, _ = animal_pseudobulks(X_group, animals_group, target)
             Y2, _ = animal_pseudobulks(X_control, animals_control, target)
             fit = moderated_t(Y1, Y2, tested_mask)
             pvals, se = fit["p"], np.where(tested_mask, fit["se"], np.inf)
+            lfc_animal = fit["diff"]            # the difference of the animals' mean log2(CPM + 1): what `lfc_se` is the error of
             padj[tested_mask] = bh(pvals[tested_mask])
             sig = tested_mask & (padj < fdr) & (np.abs(lfc) >= min_lfc)
         else:
             sig = tested_mask & np.isfinite(lfc) & (np.abs(lfc) >= max(min_lfc, 1e-12))
         frame = pd.DataFrame({"gene": np.asarray(genes, dtype=str), "mean_cpm_group": mean_g,
-                              "mean_cpm_control": mean_c, "lfc": lfc, "lfc_se": se, "pval": pvals, "padj": padj,
-                              "tested": tested_mask, "sig": sig})
+                              "mean_cpm_control": mean_c, "lfc": lfc, "lfc_animal": lfc_animal, "lfc_se": se,
+                              "pval": pvals, "padj": padj, "tested": tested_mask, "sig": sig})
         frame.attrs["mode"] = mode
         return frame.set_index("gene")
     G = cpm(X_group, target)

@@ -9,7 +9,7 @@ import time
 from . import __version__
 from .config import load_config, resolve_path
 
-STAGES = ("inspect", "fetch", "qc", "harmonise", "bench", "predict", "score", "t1", "fm", "fm-compare",
+STAGES = ("inspect", "fetch", "qc", "harmonise", "bench", "consensus", "predict", "score", "t1", "fm", "fm-compare",
           "train", "report", "all")
 # `all` on the plumbing: qc -> harmonise -> bench -> the three baseline predictions scored -> t1 -> report
 CHAIN = ("qc", "harmonise", "bench", "predict", "score", "t1", "report")
@@ -109,6 +109,7 @@ def main(argv=None):
         "qc": lambda: qc.run(cfg, args.dataset),
         "harmonise": lambda: harmonise.run(cfg),
         "bench": lambda: runner.build(cfg),
+        "consensus": lambda: __import__("ovary_fm.bench.consensus", fromlist=["run"]).run(cfg),
         "predict": _predict,
         "score": _score,
         "t1": lambda: t1.run(cfg, rep=args.rep, name=args.name),

@@ -371,6 +371,10 @@ def build(cfg):
     ceilings.to_csv(tables / "ceilings.csv", index=False)
     n_scored = sum(1 for b in scorable if b["scored"])
     print(f"  -> {tables / 'ceilings.csv'} ({len(ceilings)} rows; {len(scorable)} built; {n_scored} scored)")
+    if animal_unit:
+        from . import consensus
+        print("  the pooled animal-level response per compartment:")
+        consensus.run(cfg)
     return ceilings
 
 

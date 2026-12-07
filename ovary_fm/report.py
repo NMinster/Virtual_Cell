@@ -73,6 +73,17 @@ def run(cfg):
                 stem = m[2:]
                 cols += [c for c in (f"b0_{stem}", f"b1_{stem}", m) if c in rc]
             parts.append("### Baselines and replicate per member (raw u), scored bundles\n\n" + md_table(rc[cols], max_rows=200))
+    cons = tables / "consensus" / "summary.csv"
+    if cons.exists():
+        cs = pd.read_csv(cons)
+        if len(cs):
+            show = cs[["group", "compartment", "n_datasets", "n_contexts", "n_reproducible_up", "n_reproducible_down",
+                       "top_up", "top_down"]]
+            parts.append("## What each compartment does, pooled over the animals of every dataset\n\n"
+                         "A gene is listed when the pooled animal-level estimate passes the FDR, changes by at least "
+                         "1.5-fold, moves the same way in every context that tested it, and at least two datasets tested "
+                         "it. Full tables, with each context's own estimate, are in `tables/consensus/`.\n\n"
+                         + md_table(show, max_rows=200))
     scores = sorted((tables / "bench").glob("scores_*_summary.csv")) if (tables / "bench").exists() else []
     if scores:
         frames = [pd.read_csv(p) for p in scores]

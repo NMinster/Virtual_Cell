@@ -204,7 +204,12 @@ datasets:
       urls:
         - https://ftp.ncbi.nlm.nih.gov/geo/series/GSE290nnn/GSE290742/suppl/GSE290742_RAW.tar     # 215 MB, one csv per library
     path: data/raw/gaylord2025_mouse
-    label_key: null                # no annotations in the deposit: transferred in harmonise
+    label_key: cell.type           # the authors' labels, from the <GSM>_<sample>_Metadata.csv.gz beside each matrix
+                                   # (11 types: Theca, Stroma, Smooth Muscle, Granulosa, Immune, Endothelia, Pericyte,
+                                   # Luteal, Epithelia, Glia, Oocyte; `subtype` has 35+). Read 2026-12-07: the first
+                                   # manifest said the deposit had no annotations, which was wrong
+    keep_where: {QC_Filter: Kept}  # the authors' own QC verdict (about a quarter of the 10x barcodes are "Removed"
+                                   # and carry no label)
     animal_key: gsm_sample         # Young1_10X, Young1_PlateSeq, ... two libraries per animal:
     animal_regex: "((?:Young|Aged)\\d+)"   # the animal is what this captures from the sample name
     assay_patterns:                # Smart-seq2 plates of the large oocytes (full-length read counts), 10x for the rest
@@ -217,8 +222,8 @@ datasets:
         - {pattern: "aged", value: aged}
       family: ageing
       control: young
-    status: fill_in                # confirm the sample names against `ovary-fm inspect`; the ages are in the paper
-    notes: "Gaylord, Foecke, Samuel, Soygur et al. 2025, Science 390(6778):eadx0659 (PMID 41066539; Laird lab, UCSF). The mouse half of the comparative atlas: three young and three aged mice, each a 10x run of the size-filtered small cells and a Smart-seq2 plate of the large oocytes. The human half is GSE290743."
+    status: ready
+    notes: "Gaylord, Foecke, Samuel, Soygur et al. 2025, Science 390(6778):eadx0659 (PMID 41066539; Laird lab, UCSF). The mouse half of the comparative atlas: three young (2 months) and three aged (9 months) mice, each a 10x run of the size-filtered small cells and a Smart-seq2 plate of 32 to 56 hand-picked large oocytes (240 wells in all, 0.7 to 4.7 million reads and 5,000 to 16,000 genes each: full-length READ counts, not UMIs, so the oocytes are compared with each other, never with the 10x cells). The human half is GSE290743."
 
   # The Benayoun lab menopause-model atlas (Kim et al., bioRxiv 2025; PMC12259092)
   # is three experiments on one SRA project. Each is its own manifest entry so

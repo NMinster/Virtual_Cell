@@ -35,6 +35,9 @@ qc:
   doublets:
     enabled: false                 # scanpy's scrublet when true (needs scikit-image); off in the scaffold
     rate_per_1000: 0.008
+  plate:                           # hand-picked cells on plates, full-length reads: not droplets
+    assays: ["Smart-seq2", "Smart-seq3", "plate"]
+    min_genes: 2000                # a picked oocyte with fewer genes is a failed well
   min_cells_per_animal: 50         # an animal with fewer cells after QC is dropped and named
   # A deposit can hold every droplet, not the called cells (GEO "RAW" tars often do: the Schuh
   # series arrived as 49 M barcodes). Per sample, `auto` applies the knee rule when there are

@@ -345,6 +345,24 @@ most compartments outside granulosa, theca and stroma to sit below the
 gate in a hormone time course, and the immune and stromal compartments
 to carry ageing.
 
+### The biology table (written by `bench`; `ovary-fm consensus` rebuilds it alone)
+
+- [ ] `tables/consensus/summary.csv`: per condition family and compartment,
+      how many datasets measured it and how many genes are reproducibly up
+      or down, with the top genes named. Start with `ageing | Granulosa`
+      and `ovulation_early_3_6h | Granulosa`.
+- [ ] `tables/consensus/<group>__<compartment>.csv`: every gene with its
+      pooled change, its error, and each context's own estimate side by
+      side. A gene is `reproducible` when the pooled estimate passes the
+      FDR, changes at least 1.5-fold, moves the same way in every context
+      that tested it, and at least two datasets tested it. Genes that are
+      excluded from scoring (the immediate-early list) are kept and
+      flagged: they are biology, just not a fair test of a model.
+- [ ] Read the known biology first: after hCG, granulosa should show
+      `Pgr`, `Ptgs2`, `Areg`, `Ereg` up early and luteinisation genes
+      (`Star`, `Cyp11a1`) up late. If those are missing or reversed, look
+      at the contexts' own columns before believing anything new.
+
 ## 8. The second result: the baselines scored (minutes)
 
 ```bash

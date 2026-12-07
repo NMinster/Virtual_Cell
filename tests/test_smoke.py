@@ -206,6 +206,38 @@ def test_animal_level_de():
     assert eff["sig"].to_numpy()[:30].all() and (eff["pval"] == 1.0).all()
 
 
+def test_pooled_response(synthetic):
+    """The biology table: the planted ageing response of the stroma comes out as reproducible
+    across the three synthetic ageing datasets, in the right directions."""
+    cons = synthetic["results"] / "tables" / "consensus"
+    summary = pd.read_csv(cons / "summary.csv")
+    row = summary[(summary["group"] == "ageing") & (summary["compartment"] == "Stromal")].iloc[0]
+    assert row["n_datasets"] >= 2 and "Cdkn1a" in row["top_up"] and "Col1a1" in row["top_down"]
+    table = pd.read_csv(cons / "ageing__Stromal.csv").set_index("gene")
+    assert table.loc["Cdkn1a", "reproducible"] and table.loc["Cdkn1a", "lfc_pooled"] > 0.585
+    assert table["reproducible"].sum() <= 15                                # the planted genes, not hundreds
+    assert table.loc["Xist", "excluded_from_scoring"]                        # kept as biology, flagged
+    # a single dataset cannot make a gene reproducible
+    single = summary[summary["n_datasets"] < 2]
+    assert len(single) and (single[["n_reproducible_up", "n_reproducible_down"]].to_numpy() == 0).all()
+
+
+def test_plate_cells_survive_qc():
+    """Hand-picked oocytes on plates (millions of reads, 13,000 genes) are not droplets: the gene
+    ceiling and the MAD bounds must not delete them (they did: 18 of 240 left in Gaylord 2025)."""
+    import inspect
+    from ovary_fm import qc
+    src = inspect.getsource(qc.qc_one)
+    assert "| plate" in src and "& ~plate" in src
+    cfg = load_config()
+    assert "Smart-seq2" in cfg["qc"]["plate"]["assays"] and cfg["qc"]["plate"]["min_genes"] == 2000
+    gay = next(d for d in cfg["corpus"]["datasets"] if d["name"] == "gaylord2025_mouse")
+    assert gay["label_key"] == "cell.type" and gay["keep_where"] == {"QC_Filter": "Kept"}
+    from ovary_fm.harmonise import crosswalk_lookup
+    assert crosswalk_lookup(cfg["crosswalk"], "gaylord2025_mouse", "Smooth Muscle")["major"] == "Stromal"
+    assert crosswalk_lookup(cfg["crosswalk"], "gaylord2025_mouse", "Oocyte")["major"] == "Oocytes"
+
+
 def test_expression_error_is_noise_corrected():
     from ovary_fm.bench.metrics import expr_error_parts, expr_ratio, jackknife_noise, pseudobulk_log, specificity
     rng = np.random.default_rng(0)
