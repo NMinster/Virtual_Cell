@@ -57,7 +57,9 @@ t3:
     normalise_to: 1.0e6            # CPM
     min_cpm_control: 5.0           # genes tested: mean > 5 CPM in the real control cells
     fdr: 0.05
-    lfc_eps: 1.0e-9
+    test_induced: true             # also test a gene that is off in the control and on in the real treated group
+    lfc_eps: 0.5                   # CPM added to both means in the fold change: finite for a gene induced from zero
+                                   # (the Challenge's 1e-9 assumes every tested gene is expressed in the control)
     nmae_min_genes: 10             # the fold-change member needs >= 10 real DE genes
   pds:
     target_sum: 5.0e4              # group-summed counts -> TS -> log1p; cosine distance

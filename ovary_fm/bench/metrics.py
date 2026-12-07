@@ -48,6 +48,13 @@ where they are sound for these data and dropped where they are not:
   and a moderated t-test between the groups, and a gene is DE when it passes
   BH at 0.05 AND changes by at least ``min_abs_lfc``. ``de.unit: cell``
   restores the Wilcoxon;
+* a gene is tested when it is expressed above ``min_cpm_control`` in the real
+  control cells OR in the real treated cells. The Challenge tests on the
+  control alone and accepts missing about 1 % of pairs; here that 1 % held
+  the genes that define ovulation (Pgr, Ptgs2, Areg, Ereg are off before
+  hCG), so they were never tested. Because a gene can now start from zero,
+  the fold change carries a prior of ``lfc_eps`` = 0.5 CPM on both means
+  instead of 1e-9, which keeps an induced gene's fold change finite;
 * a prediction has no animals. It "calls" a gene when the Wilcoxon test over
   its cells against the measured control passes BH at 0.05 (which accounts
   for sampling noise in low-count genes) AND the predicted change reaches
@@ -259,7 +266,13 @@ def de_table(X_group, X_control, genes, de_cfg: dict, tested_mask: np.ndarray | 
         mean_g = np.asarray(G.mean(axis=0)).ravel()
         mean_c = np.asarray(C.mean(axis=0)).ravel()
         if tested_mask is None:
-            tested_mask = mean_c > float(de_cfg.get("min_cpm_control", 5.0))
+            thr = float(de_cfg.get("min_cpm_control", 5.0))
+            tested_mask = mean_c > thr
+            if mode == "animal" and de_cfg.get("test_induced", True):
+                # a gene that is off in the control and switched on by the condition (Pgr, Ptgs2, Areg,
+                # Ereg after hCG) is the biology, not noise: test it when the REAL treated group expresses
+                # it. The set still comes from the real data alone, so it tells a model nothing
+                tested_mask = tested_mask | (mean_g > thr)
         lfc = np.log2((mean_g + eps) / (mean_c + eps))
         pvals, padj, se = np.ones(len(genes)), np.ones(len(genes)), np.full(len(genes), np.inf)
         lfc_animal = np.full(len(genes), np.nan)

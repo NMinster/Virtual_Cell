@@ -77,8 +77,8 @@ def run(cfg):
     if cons.exists():
         cs = pd.read_csv(cons)
         if len(cs):
-            show = cs[["group", "compartment", "n_datasets", "n_contexts", "n_reproducible_up", "n_reproducible_down",
-                       "top_up", "top_down"]]
+            show = cs[[c for c in ("group", "compartment", "n_datasets", "n_contexts", "min_pairwise_r",
+                                   "n_reproducible_up", "n_reproducible_down", "top_up", "top_down") if c in cs]]
             parts.append("## What each compartment does, pooled over the animals of every dataset\n\n"
                          "A gene is listed when the pooled animal-level estimate passes the FDR, changes by at least "
                          "1.5-fold, moves the same way in every context that tested it, and at least two datasets tested "

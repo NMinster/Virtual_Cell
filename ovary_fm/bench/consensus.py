@@ -95,7 +95,15 @@ def pool_group(tables: dict, meta: pd.DataFrame, fdr: float, min_lfc: float, min
     frame["reproducible"] = (informative & (padj < fdr) & (np.abs(lfc) >= min_lfc) & same & (n_datasets >= min_datasets))
     for i, c in enumerate(contexts):
         frame[f"lfc__{c}"] = L[i]
-    frame.attrs.update({"contexts": contexts, "datasets": sorted(set(datasets)), "tau2": cons["tau2"]})
+    # do the contexts tell the same story? Pearson r of their estimates over the genes any of them calls
+    any_sig = np.vstack([per_context[c]["sig"] for c in contexts]).any(axis=0)
+    pairs = []
+    for i in range(len(contexts)):
+        for j in range(i + 1, len(contexts)):
+            both = tested[i] & tested[j] & any_sig
+            r = float(np.corrcoef(L[i][both], L[j][both])[0, 1]) if both.sum() >= 20 else np.nan
+            pairs.append({"context_a": contexts[i], "context_b": contexts[j], "r": r, "n_genes": int(both.sum())})
+    frame.attrs.update({"contexts": contexts, "datasets": sorted(set(datasets)), "tau2": cons["tau2"], "pairs": pairs})
     return frame[informative].sort_values("z", ascending=False).reset_index(drop=True)
 
 
@@ -119,7 +127,7 @@ def run(cfg) -> pd.DataFrame:
     use = use[~use["context"].isin(spec.get("exclude_contexts") or [])]
     use["group"] = _groups(use, spec)
     excluded = t3.get("exclude_genes") or {}
-    rows = []
+    rows, agreement = [], []
     for (group, compartment), meta in use.groupby(["group", "compartment"], sort=True):
         des = {}
         for bid in meta["bundle_id"]:
@@ -141,7 +149,14 @@ def run(cfg) -> pd.DataFrame:
         rep = frame[frame["reproducible"]]
         up = rep[rep["lfc_pooled"] > 0].sort_values("z", ascending=False)
         down = rep[rep["lfc_pooled"] < 0].sort_values("z")
+        rs = [p["r"] for p in frame.attrs["pairs"] if not np.isnan(p["r"])]
+        for pair in frame.attrs["pairs"]:
+            agreement.append({"group": group, "compartment": compartment, **pair})
+            if not np.isnan(pair["r"]) and pair["r"] < 0 and pair["n_genes"] >= 200:
+                print(f"  !! {group} | {compartment}: {pair['context_a']} and {pair['context_b']} DISAGREE "
+                      f"(r = {pair['r']:.2f} over {pair['n_genes']} genes): check the labels of one of them")
         rows.append({"group": group, "compartment": compartment, "n_contexts": len(frame.attrs["contexts"]),
+                     "min_pairwise_r": float(min(rs)) if rs else np.nan,
                      "n_datasets": len(frame.attrs["datasets"]), "datasets": ";".join(frame.attrs["datasets"]),
                      "contexts": ";".join(frame.attrs["contexts"]), "n_genes": int(frame.shape[0]),
                      "n_reproducible_up": int(up.shape[0]), "n_reproducible_down": int(down.shape[0]),
@@ -151,5 +166,6 @@ def run(cfg) -> pd.DataFrame:
               f"{up.shape[0]} up, {down.shape[0]} down reproducible")
     summary = pd.DataFrame(rows)
     summary.to_csv(out_dir / "summary.csv", index=False)
+    pd.DataFrame(agreement).to_csv(out_dir / "agreement.csv", index=False)
     print(f"  -> {out_dir / 'summary.csv'} ({len(summary)} group x compartment tables)")
     return summary
