@@ -171,9 +171,12 @@ datasets:
     condition:
       key: gsm_sample
       patterns:                    # two factors in one value: the setup and the time point; confirm against `inspect`
-        # GSM8068060's file is named "vitro-6hr-rep1" (same library id as GSM8068063), but its GEO record reads
-        # "In vivo setup, 6hr post-hCG administration, replicate 1" (checked 2026-12-07): the record wins
-        - {pattern: "GSM8068060", value: invivo_hcg_6h}
+        # GSM8068060 cannot be placed. Its file is named "vitro-6hr-rep1" (the same library id as GSM8068063),
+        # its GEO record says "In vivo setup, 6hr post-hCG administration, replicate 1", and its expression is
+        # that of a follicle that never saw hCG (Pgr 8, Star 124, Lhcgr 572, Cyp19a1 744, Fshr 803 CPM; the
+        # stimulated samples are at Pgr 800-1,500 and Star 3,000-4,000). It takes no part in any context.
+        # docs/data/schuh_gse255274_marker_check_2026-12-07.csv
+        - {pattern: "GSM8068060", value: unresolved}
         - {pattern: "vitro.*12 ?h|12 ?h.*vitro", value: invitro_hcg_12h}
         - {pattern: "vitro.*9 ?h|9 ?h.*vitro", value: invitro_hcg_9h}
         - {pattern: "vitro.*6 ?h|6 ?h.*vitro", value: invitro_hcg_6h}

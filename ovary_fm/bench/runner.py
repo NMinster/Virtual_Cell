@@ -129,6 +129,10 @@ def build(cfg):
     bundles, cells_by_context, skipped = [], {}, []
     for context in t3["contexts"]:
         name, dset = context["name"], context["dataset"]
+        if context.get("enabled") is False:
+            skipped.append({"context": name, "reason": "switched off in the benchmark config (enabled: false)"})
+            print(f"  - {name}: switched off in the benchmark config; skipped")
+            continue
         if dset not in shards:
             skipped.append({"context": name, "reason": f"dataset {dset} not in the corpus or held-out shards"})
             print(f"  - {name}: dataset {dset} is not available; skipped")

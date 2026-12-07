@@ -118,6 +118,12 @@ t3:
       control: hcg_0h
       perturbed: [hcg_4h, hcg_12h]
     - name: schuh_ovulation_invivo
+      enabled: false                # 2026-12-07: no usable baseline. Both samples labelled in vivo 0 h already carry the
+                                    # full early response to hCG (Pgr 1,200-1,500, Areg 1,800-3,700, Star 3,600-3,900 CPM,
+                                    # like the in vitro 3 h samples and unlike the in vitro 0 h ones at Pgr 4-8, Star
+                                    # 33-50), and the two in vivo 6 h samples are at different stages. Against that
+                                    # "control" the response ran backwards (r = -0.67 with Huang). Out of the benchmark
+                                    # and the pooled response until the authors' timeline is understood.
       dataset: schuh2024_ovulation
       family: ovulation
       control: invivo_hcg_0h
