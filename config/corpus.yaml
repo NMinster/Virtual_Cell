@@ -171,6 +171,9 @@ datasets:
     condition:
       key: gsm_sample
       patterns:                    # two factors in one value: the setup and the time point; confirm against `inspect`
+        # GSM8068060's file is named "vitro-6hr-rep1" (same library id as GSM8068063), but its GEO record reads
+        # "In vivo setup, 6hr post-hCG administration, replicate 1" (checked 2026-12-07): the record wins
+        - {pattern: "GSM8068060", value: invivo_hcg_6h}
         - {pattern: "vitro.*12 ?h|12 ?h.*vitro", value: invitro_hcg_12h}
         - {pattern: "vitro.*9 ?h|9 ?h.*vitro", value: invitro_hcg_9h}
         - {pattern: "vitro.*6 ?h|6 ?h.*vitro", value: invitro_hcg_6h}

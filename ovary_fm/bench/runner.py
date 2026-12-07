@@ -123,6 +123,8 @@ def build(cfg):
     lfc_cap = float(np.log2(baselines.FC_CLIP[1]))
     max_cells = t3.get("max_cells_per_group")
     max_cells = int(max_cells) if max_cells else None
+    animal_unit = str(de_cfg.get("unit", "cell")) == "animal"
+    min_animals_de = int(de_cfg.get("min_animals", 2))
 
     bundles, cells_by_context, skipped = [], {}, []
     for context in t3["contexts"]:
@@ -178,6 +180,13 @@ def build(cfg):
                     record["reason"] = f"fewer than {min_hard} cells (control {n_ctrl_all}, perturbed {n_pert_all})"
                     bundles.append(record)
                     continue
+                if animal_unit and min(record["n_animals_control"], record["n_animals_pert"]) < min_animals_de:
+                    record["scorable"] = False
+                    record["reason"] = (f"fewer than {min_animals_de} animals in a group (control "
+                                        f"{record['n_animals_control']}, perturbed {record['n_animals_pert']}): "
+                                        f"no animal-level test")
+                    bundles.append(record)
+                    continue
                 pert = adata[pert_idx].copy()
                 pert.obs["role"] = "perturbed"
                 pert.obs["compartment"] = compartment
@@ -205,8 +214,10 @@ def build(cfg):
     print(f"  {len(scorable)} scorable bundle(s) of {len(bundles)}; {len(skipped)} context(s) skipped")
     for b in scorable:
         ctrl, pert, keep = b["_ctrl"], b["_pert"], b["_keep"]
-        real = de_table(pert.X, ctrl.X, genes, de_cfg)
+        real = de_table(pert.X, ctrl.X, genes, de_cfg, animals_group=pert.obs["animal"].astype(str).to_numpy(),
+                        animals_control=ctrl.obs["animal"].astype(str).to_numpy())
         b["_real_de"] = real
+        b["de_unit"] = real.attrs.get("mode", "cell")
         b["_pb_ctrl"] = pseudobulk_log(ctrl.X, pds_target)
         b["_pb_real"] = pseudobulk_log(pert.X, pds_target)
         # the fold change a source hands on: its SIGNIFICANT genes only, 1.0 elsewhere (the
@@ -283,8 +294,11 @@ def build(cfg):
             if min(cA.n_obs, cB.n_obs, pA.n_obs, pB.n_obs) < 5:
                 continue
             tested = real["tested"].to_numpy()
-            deA = de_table(pA.X, cA.X, genes, de_cfg, tested_mask=tested)
-            deB = de_table(pB.X, cB.X, genes, de_cfg, tested_mask=tested)
+            # a half holds one or two animals, so it is tested over cells like a prediction (plus the
+            # fold-change floor); its DE set is not used, only its calls and fold changes
+            half_mode = "cell"
+            deA = de_table(pA.X, cA.X, genes, de_cfg, tested_mask=tested, mode=half_mode)
+            deB = de_table(pB.X, cB.X, genes, de_cfg, tested_mask=tested, mode=half_mode)
             pbA, pbB = pseudobulk_log(pA.X, pds_target), pseudobulk_log(pB.X, pds_target)
             pb_cA, pb_cB = pseudobulk_log(cA.X, pds_target), pseudobulk_log(cB.X, pds_target)
             vals = de_members(deA, deB, keep, purity, nmae_min, full_de=real)
@@ -373,7 +387,8 @@ def _json_default(o):
 def _members_for(X_pred, X_ctrl, genes, de_cfg, real, b, pool, pool_keep, purity, nmae_min, pds_target,
                  min_pool: int = 2) -> dict:
     keep = b["_keep"]
-    pred_de = de_table(X_pred, X_ctrl, genes, de_cfg, tested_mask=real["tested"].to_numpy())
+    pred_de = de_table(X_pred, X_ctrl, genes, de_cfg, tested_mask=real["tested"].to_numpy(),
+                       mode="cell")
     vals = de_members(pred_de, real, keep, purity, nmae_min)
     pb_pred = pseudobulk_log(X_pred, pds_target)
     N, D = expr_error_parts(pb_pred, b["_pb_real"], b["_pb_ctrl"], keep, jackknife_noise(X_pred, keep, pds_target),
@@ -471,8 +486,11 @@ def score(cfg, pred_path: Path, name: str, scorer: str = "lite") -> pd.DataFrame
             continue
         X_pred = Xp[mask]
         keep = np.asarray(reference["keep"][bid], dtype=bool)
-        real = de_table(item["pert"].X, item["ctrl"].X, genes, de_cfg)
-        pred_de = de_table(X_pred, item["ctrl"].X, genes, de_cfg, tested_mask=real["tested"].to_numpy())
+        real = de_table(item["pert"].X, item["ctrl"].X, genes, de_cfg,
+                        animals_group=item["pert"].obs["animal"].astype(str).to_numpy(),
+                        animals_control=item["ctrl"].obs["animal"].astype(str).to_numpy())
+        pred_de = de_table(X_pred, item["ctrl"].X, genes, de_cfg, tested_mask=real["tested"].to_numpy(),
+                           mode="cell")
         vals = de_members(pred_de, real, keep, purity, nmae_min)
         pb_c, pb_r = pb_cache[bid]
         pb_p = pseudobulk_log(X_pred, pds_target)

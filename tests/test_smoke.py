@@ -132,16 +132,17 @@ def test_de_members_on_toy_tables():
     assert none["de_direction_reach"] == 0.0 and none["de_lfc_nmae"] == 1.0
     flipped = _de(genes, [True] * 10 + [False] * 2, [-1.0] * 5 + [1.0] * 5 + [0.0, 0.0])
     bad = de_members(flipped, real, np.ones(12, dtype=bool))
-    assert bad["de_direction_fidelity"] == 0.0 and bad["de_sig_jaccard"] == 1.0 and bad["de_lfc_nmae"] == 2.0
+    assert bad["de_direction_fidelity"] == -1.0 and bad["de_sig_jaccard"] == 1.0 and bad["de_lfc_nmae"] == 2.0
     # the exclusion mask leaves the excluded genes out of every member
     keep = np.array([True] * 6 + [False] * 6)
     half = de_members(real, real, keep)
     assert half["n_real_de"] == 6 and half["de_lfc_nmae"] is not None
-    # fidelity (preprint 5.3): a gene the submission calls is judged by the sign of its MEASURED fold change
-    # even when the reference does not call it; here 10 real calls, 12 predicted, 11 right directions
+    # fidelity (preprint 5.3, corrected for chance): a gene the submission calls is judged by the sign of its
+    # MEASURED fold change even when the reference does not call it, and wrong calls subtract; here 10 real
+    # calls, 12 predicted, 11 right and 1 wrong
     ref = _de(genes, [True] * 10 + [False] * 2, [1.0] * 5 + [-1.0] * 5 + [0.3, -0.3])
     wide = _de(genes, [True] * 12, [1.0] * 5 + [-1.0] * 5 + [0.5, 0.5])
-    assert de_members(wide, ref, np.ones(12, dtype=bool))["de_direction_fidelity"] == pytest.approx(11 / 12)
+    assert de_members(wide, ref, np.ones(12, dtype=bool))["de_direction_fidelity"] == pytest.approx(10 / 12)
     # reach (5.4): ordered by the submission's adjusted p-value, not by its fold change. The two wrong
     # directions carry the largest fold changes but the worst p-values, so the prefix runs to 8 of 10
     lfc = [1.0] * 4 + [-9.0] + [-1.0] * 4 + [9.0] + [0.0, 0.0]
@@ -153,6 +154,56 @@ def test_de_members_on_toy_tables():
     halfB = _de(genes, [False] * 12, [1.2] * 5 + [-1.2] * 5 + [0.0, 0.0])
     rep = de_members(halfA, halfB, np.ones(12, dtype=bool), full_de=real)
     assert rep["de_lfc_nmae"] == pytest.approx(0.4)
+
+
+def test_calling_everything_does_not_pay():
+    """The shortcut that let a noise model outscore the transfer baseline on 2026-12-06: when a
+    prediction calls every gene with random directions it must gain nothing on the DE members."""
+    rng = np.random.default_rng(0)
+    n = 2000
+    genes = [f"g{i}" for i in range(n)]
+    real_sig = np.zeros(n, dtype=bool)
+    real_sig[:60] = True
+    real_lfc = np.where(real_sig, rng.choice([-1.5, 1.5], n), rng.normal(0, 0.1, n))
+    real = _de(genes, real_sig, real_lfc)
+    keep = np.ones(n, dtype=bool)
+    noise = de_members(_de(genes, np.ones(n, dtype=bool), rng.choice([-2.0, 2.0], n)), real, keep)
+    assert abs(noise["de_direction_fidelity"]) < 0.08 and noise["de_sig_jaccard"] < 0.05
+    assert noise["de_lfc_nmae"] > 1.0 and noise["de_direction_reach"] < 0.5
+    honest = de_members(_de(genes, real_sig, np.where(real_sig, real_lfc * 0.8, 0.0)), real, keep)
+    assert honest["de_direction_fidelity"] == 1.0 and honest["de_sig_jaccard"] == 1.0 and honest["de_lfc_nmae"] < 0.25
+
+
+def test_animal_level_de():
+    """The animal is the replicate: a shift every animal shares is found; a difference carried by
+    one animal's library is not, however many cells that animal has."""
+    from ovary_fm.bench.metrics import de_table
+    rng = np.random.default_rng(1)
+    n_genes, per = 600, 300
+    base = rng.gamma(2.0, 2.0, n_genes) + 1.0
+
+    def animal(mult):
+        return rng.poisson(np.tile(base * mult * rng.lognormal(0, 0.05, n_genes), (per, 1)))
+
+    shared = np.ones(n_genes)
+    shared[:30] = 3.0                                     # every treated animal
+    odd = np.ones(n_genes)
+    odd[30:90] = 3.0                                      # one treated animal only: its batch, not the condition
+    ctrl = [animal(np.ones(n_genes)) for _ in range(3)]
+    pert = [animal(shared), animal(shared), animal(shared * odd)]
+    Xc, Xp = sp.csr_matrix(np.vstack(ctrl).astype(np.float32)), sp.csr_matrix(np.vstack(pert).astype(np.float32))
+    ac, ap = np.repeat(["c1", "c2", "c3"], per), np.repeat(["p1", "p2", "p3"], per)
+    genes = [f"g{i}" for i in range(n_genes)]
+    cfg = {"unit": "animal", "min_abs_lfc": 0.585, "fdr": 0.05, "min_cpm_control": 5.0}
+    by_animal = de_table(Xp, Xc, genes, cfg, animals_group=ap, animals_control=ac)
+    by_cell = de_table(Xp, Xc, genes, dict(cfg, unit="cell", min_abs_lfc=0.0))
+    assert by_animal.attrs["mode"] == "animal" and by_animal["sig"].to_numpy()[:30].mean() >= 0.9
+    assert by_animal["sig"].to_numpy()[30:90].mean() <= 0.1          # the one-animal effect is not called
+    assert by_cell["sig"].to_numpy()[30:90].mean() >= 0.9            # the cell-level test calls all of it
+    assert by_animal["sig"].to_numpy()[90:].mean() <= 0.02
+    # a prediction is "called" by effect size alone
+    eff = de_table(Xp, Xc, genes, cfg, mode="effect")
+    assert eff["sig"].to_numpy()[:30].all() and (eff["pval"] == 1.0).all()
 
 
 def test_expression_error_is_noise_corrected():
@@ -314,11 +365,14 @@ def test_bench_ceilings_and_baselines(synthetic):
     assert g4["n_de_real_kept"] < g4["n_de_real"]
     # b0 is a worse fit than the replicate on the DE members wherever there are DE genes, and on the
     # noise-corrected expression error wherever the effect is large enough to stand above its noise
-    with_de = scorable[scorable["n_de_real_kept"] >= 10]
+    assert (scorable["de_unit"] == "animal").all()                         # the animal is the unit of the real test
+    with_de = scorable[scorable["n_de_real_kept"] >= 5]
     assert (with_de["b0_de_direction_fidelity"] <= with_de["r_de_direction_fidelity"]).all()
-    big = scorable[scorable["n_de_real_kept"] >= 50]
+    big = scorable[(scorable["context"] == "synth_huang_ovulation") & (scorable["n_de_real_kept"] >= 5)]
     big = big.dropna(subset=["b0_expr_mse", "r_expr_mse"])
     assert len(big) >= 2 and (big["b0_expr_mse"] >= big["r_expr_mse"]).all()
+    # a replicate reproduces the animal-level DE genes: most directions right, most of the set shared
+    assert (with_de["r_de_direction_fidelity"] >= 0.5).all() and (with_de["r_de_sig_jaccard"] >= 0.5).all()
     assert (big["b0_expr_mse"].between(0.7, 1.3)).all()                   # the control copy scores about 1 (preprint 4.2)
     # the weighted transfer says where its weight went
     assert iso["b1_mode"] == "weighted" and iso["n_b1_genes_carried"] >= 1
@@ -346,12 +400,17 @@ def test_scores_are_anchored(synthetic):
     assert b1["r_spec_slope"].dropna().between(0.3, 1.7).all() and b1["r_spec_slope"].notna().any()
     # where a transfer source exists the transfer beats the control copy on the DE members
     merged = b1.merge(b0, on="bundle_id", suffixes=("_b1", "_b0"))
-    merged = merged[merged["n_real_de_b1"] >= 10]
+    merged = merged[merged["n_real_de_b1"] >= 5]
     assert len(merged) >= 2
     assert (merged["u_de_direction_fidelity_b1"] > merged["u_de_direction_fidelity_b0"]).mean() >= 0.75
     assert (merged["u_de_sig_jaccard_b1"] > merged["u_de_sig_jaccard_b0"]).mean() >= 0.75
     # the transfer must not blow up the expression error (a dozen planted genes barely move the pseudobulk)
     assert (merged["u_expr_mse_b1"] <= merged["u_expr_mse_b0"] * 1.5).all()
+    # the stub is the transfer plus noise: noise must not pay (it did, under the cell-level test, on 2026-12-06)
+    ss = pd.read_csv(tables / "scores_stub_summary.csv").set_index("context")["context_score"]
+    sb = s1.set_index("context")["context_score"]
+    shared = [c for c in sb.index if c in ss.index and c != "OVERALL"]
+    assert len(shared) >= 2 and all(ss[c] <= sb[c] + 0.05 for c in shared)
     # the stub covers every scorable bundle, and the summary has one row per context plus OVERALL
     ceilings = pd.read_csv(tables / "ceilings.csv")
     assert set(stub["bundle_id"]) == set(ceilings.loc[ceilings["scored"] == True, "bundle_id"])

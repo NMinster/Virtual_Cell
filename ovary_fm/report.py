@@ -112,6 +112,8 @@ def run(cfg):
                  "noise, so the control copy scores about 1 on it and a replicate near 0 before rescaling.\n"
                  "* The context-specific slope is a diagnostic, not part of the score. It exists only where another dataset "
                  "carries the same condition. b1 is 0 on it by construction; a model that beats b1 should be above 0.\n"
+                 "* A DE gene is one the ANIMALS agree on: per-animal pseudobulk, moderated t-test, BH 0.05, at least "
+                 "1.5-fold. A prediction calls a gene by the cell-level test plus the same fold-change floor.\n"
                  "* The stub model is plumbing. Its score means the pipeline runs, nothing more.\n")
     out.write_text("\n".join(parts), encoding="utf-8")
     print(f"  -> {out}")

@@ -35,7 +35,32 @@ What follows the preprint:
   the submission's adjusted p-value, then p-value, then |fold change|; the
   deepest prefix with at least 90 % correct directions, over n_real.
 
-What does NOT follow it, on purpose (docs/preregistration.md, section 4):
+What does NOT follow it, on purpose (docs/preregistration.md, section 4). The
+benchmark serves ovarian biology first; the Challenge's conventions are kept
+where they are sound for these data and dropped where they are not:
+
+* the unit of evidence is the animal. The Challenge tests cells against cells
+  because all its cells share one pooled library. Here a condition is a set
+  of animals, each its own library, and a cell-level test reads every
+  animal and batch difference as a condition effect (2,000-10,000 "DE"
+  genes per bundle on the first full run, with a replicate that could not
+  reproduce them). So the real DE table comes from one pseudobulk per animal
+  and a moderated t-test between the groups, and a gene is DE when it passes
+  BH at 0.05 AND changes by at least ``min_abs_lfc``. ``de.unit: cell``
+  restores the Wilcoxon;
+* a prediction has no animals. It "calls" a gene when the Wilcoxon test over
+  its cells against the measured control passes BH at 0.05 (which accounts
+  for sampling noise in low-count genes) AND the predicted change reaches
+  ``min_abs_lfc`` (which stops a thousand cells from making every small
+  shift significant). The halves of the replicate are called the same way;
+* direction fidelity is corrected for chance: (right - wrong) / max(n_pred,
+  n_real). In the Challenge a submission that calls every gene with random
+  directions scores 0.5 and so does its mean baseline, which cancels on the
+  scale; with the control copy as zero it would not cancel, and a noise
+  model outscored the transfer baseline that way on 2026-12-06;
+* the replicate's gene set is the full data's DE set for every DE member, not
+  only for the fold-change error: a half holds one or two animals and cannot
+  be tested on its own;
 
 * the zero of the scale is b0, the control cells copied, not Arc's mean
   baseline (the mean response over thousands of knockdowns of the line). An
@@ -130,12 +155,127 @@ def bh(p: np.ndarray) -> np.ndarray:
     return out
 
 
+def _trigamma_inverse(x: np.ndarray) -> np.ndarray:
+    from scipy.special import polygamma
+    x = np.asarray(x, dtype=float)
+    y = 0.5 + 1.0 / x
+    for _ in range(50):
+        tri = polygamma(1, y)
+        dif = tri * (1.0 - tri / x) / polygamma(2, y)
+        y = y + dif
+        if np.max(-dif / y) < 1e-8:
+            break
+    return y
+
+
+def animal_pseudobulks(X, animals, target: float = 1e6) -> tuple[np.ndarray, np.ndarray]:
+    """One row per animal: log2(CPM + 1) of its summed counts. Returns (matrix, animal names)."""
+    X = sp.csr_matrix(X, dtype=np.float64)
+    names, codes = np.unique(np.asarray(animals).astype(str), return_inverse=True)
+    onehot = sp.csr_matrix((np.ones(len(codes)), (codes, np.arange(len(codes)))), shape=(len(names), X.shape[0]))
+    sums = np.asarray(onehot.dot(X).todense())
+    lib = sums.sum(axis=1, keepdims=True)
+    lib[lib == 0] = 1.0
+    return np.log2(sums / lib * target + 1.0), names
+
+
+def moderated_t(Y1: np.ndarray, Y2: np.ndarray, tested: np.ndarray) -> dict:
+    """Two groups of animal pseudobulks (animals x genes, log2 CPM), gene by gene.
+
+    The pooled variance of each gene is shrunk towards the trend of variance on abundance
+    (the limma-trend recipe: an F prior fitted to the residual variances by moments), which
+    is what lets two or three animals a side say anything at all. Returns the difference of
+    means (log2), its standard error, t, the degrees of freedom and two-sided p-values;
+    untested genes get p = 1.
+    """
+    from scipy.special import digamma, polygamma
+
+    n1, n2 = Y1.shape[0], Y2.shape[0]
+    d = n1 + n2 - 2
+    G = Y1.shape[1]
+    diff = Y1.mean(axis=0) - Y2.mean(axis=0)
+    out = {"diff": diff, "se": np.full(G, np.inf), "t": np.zeros(G), "p": np.ones(G), "df": float(d), "d0": 0.0}
+    if d < 1:
+        return out
+    ss = ((Y1 - Y1.mean(axis=0)) ** 2).sum(axis=0) + ((Y2 - Y2.mean(axis=0)) ** 2).sum(axis=0)
+    s2 = ss / d
+    A = (Y1.sum(axis=0) + Y2.sum(axis=0)) / (n1 + n2)
+    fit = tested & (s2 > 1e-12)
+    if fit.sum() < 50:
+        return out
+    # the trend: the median log variance in 20 abundance bins, interpolated
+    edges = np.quantile(A[fit], np.linspace(0, 1, 21))
+    mids, meds = [], []
+    for lo, hi in zip(edges[:-1], edges[1:]):
+        sel = fit & (A >= lo) & (A <= hi)
+        if sel.sum() >= 5:
+            mids.append(np.median(A[sel]))
+            meds.append(np.median(np.log(s2[sel])))
+    trend = np.interp(A, mids, meds) if len(mids) >= 2 else np.full(G, np.median(np.log(s2[fit])))
+    # the F prior on s2 / trend (limma's fitFDist, by moments on the log scale)
+    e = np.log(s2[fit]) - trend[fit] - digamma(d / 2.0) + np.log(d / 2.0)
+    evar = e.var(ddof=1) - polygamma(1, d / 2.0)
+    if evar > 0:
+        d0 = float(2.0 * _trigamma_inverse(np.array([evar]))[0])
+        s02 = np.exp(trend + e.mean() + digamma(d0 / 2.0) - np.log(d0 / 2.0))
+        post = (d0 * s02 + d * s2) / (d0 + d)
+        df = d0 + d
+    else:                                   # the variances are no more spread than chance: the trend is the variance
+        d0 = np.inf
+        post = np.exp(trend + e.mean())
+        df = 1e6
+    se = np.sqrt(np.maximum(post, 1e-12) * (1.0 / n1 + 1.0 / n2))
+    t = diff / se
+    p = np.ones(G)
+    p[tested] = 2.0 * stats.t.sf(np.abs(t[tested]), df)
+    out.update({"se": se, "t": t, "p": p, "df": float(df), "d0": float(d0)})
+    return out
+
+
 def de_table(X_group, X_control, genes, de_cfg: dict, tested_mask: np.ndarray | None = None,
-             chunk: int = 2000) -> pd.DataFrame:
-    """Wilcoxon rank-sum per gene, group vs control, on CPM; BH within the table."""
+             chunk: int = 2000, animals_group=None, animals_control=None, mode: str | None = None) -> pd.DataFrame:
+    """The DE table of a group against the control.
+
+    mode "animal": one pseudobulk per animal, moderated t between the groups, BH within the
+    table; a gene is significant when padj < fdr and |log2 FC| >= min_abs_lfc. Needs the two
+    animal vectors and `min_animals` animals a side.
+    mode "cell": the Challenge's Wilcoxon rank-sum over cells on CPM, plus the same fold-change
+    floor; what a prediction and a half of the animals are called with.
+    mode "effect": no test, a gene is "called" when |log2 FC| >= min_abs_lfc (kept for
+    predictions that arrive as fold changes rather than cells).
+    Default: "animal" when de.unit is animal and the animals are given, else "cell".
+    The log2 fold change is always the ratio of the two groups' mean CPM over cells.
+    """
     target = float(de_cfg.get("normalise_to", 1e6))
     eps = float(de_cfg.get("lfc_eps", 1e-9))
     fdr = float(de_cfg.get("fdr", 0.05))
+    min_lfc = float(de_cfg.get("min_abs_lfc", 0.0))
+    if mode is None:
+        mode = "animal" if (str(de_cfg.get("unit", "cell")) == "animal" and animals_group is not None
+                            and animals_control is not None) else "cell"
+    if mode in ("animal", "effect"):
+        G = cpm(X_group, target)
+        C = cpm(X_control, target)
+        mean_g = np.asarray(G.mean(axis=0)).ravel()
+        mean_c = np.asarray(C.mean(axis=0)).ravel()
+        if tested_mask is None:
+            tested_mask = mean_c > float(de_cfg.get("min_cpm_control", 5.0))
+        lfc = np.log2((mean_g + eps) / (mean_c + eps))
+        pvals, padj, se = np.ones(len(genes)), np.ones(len(genes)), np.full(len(genes), np.inf)
+        if mode == "animal":
+            Y1, _ = animal_pseudobulks(X_group, animals_group, target)
+            Y2, _ = animal_pseudobulks(X_control, animals_control, target)
+            fit = moderated_t(Y1, Y2, tested_mask)
+            pvals, se = fit["p"], np.where(tested_mask, fit["se"], np.inf)
+            padj[tested_mask] = bh(pvals[tested_mask])
+            sig = tested_mask & (padj < fdr) & (np.abs(lfc) >= min_lfc)
+        else:
+            sig = tested_mask & np.isfinite(lfc) & (np.abs(lfc) >= max(min_lfc, 1e-12))
+        frame = pd.DataFrame({"gene": np.asarray(genes, dtype=str), "mean_cpm_group": mean_g,
+                              "mean_cpm_control": mean_c, "lfc": lfc, "lfc_se": se, "pval": pvals, "padj": padj,
+                              "tested": tested_mask, "sig": sig})
+        frame.attrs["mode"] = mode
+        return frame.set_index("gene")
     G = cpm(X_group, target)
     C = cpm(X_control, target)
     mean_g = np.asarray(G.mean(axis=0)).ravel()
@@ -167,7 +307,8 @@ def de_table(X_group, X_control, genes, de_cfg: dict, tested_mask: np.ndarray | 
     se[~np.isfinite(se)] = np.inf
     frame = pd.DataFrame({"gene": np.asarray(genes, dtype=str), "mean_cpm_group": mean_g, "mean_cpm_control": mean_c,
                           "lfc": lfc, "lfc_se": se, "pval": pvals, "padj": padj, "tested": tested_mask})
-    frame["sig"] = frame["tested"] & (frame["padj"] < fdr)
+    frame["sig"] = frame["tested"] & (frame["padj"] < fdr) & (np.abs(frame["lfc"]) >= min_lfc)
+    frame.attrs["mode"] = "cell"
     return frame.set_index("gene")
 
 
@@ -196,14 +337,19 @@ def de_members(pred_de: pd.DataFrame, real_de: pd.DataFrame, keep: np.ndarray, p
     p = pred_de[keep]
     r = real_de[keep]
     p_sig, r_sig = p["sig"].to_numpy(), r["sig"].to_numpy()
+    if full_de is not None:
+        # the replicate: a half of the animals cannot be tested, so the DE set is the full data's;
+        # the half only supplies the fold changes the other half is judged against
+        r_sig = full_de[keep]["sig"].to_numpy()
     p_lfc, r_lfc = p["lfc"].to_numpy(), r["lfc"].to_numpy()
     defined = np.isfinite(r_lfc) & (r_lfc != 0)
-    # 5.3: every gene the submission calls, judged by the sign of its measured fold change
+    # 5.3, corrected for chance: every gene the submission calls is judged by the sign of its measured
+    # fold change; right minus wrong, so calling everything with random directions scores 0, not 0.5
     called = p_sig & defined
     n_pred, n_real = int(called.sum()), int(r_sig.sum())
     k = int(_sign_agree(p_lfc[called], r_lfc[called]).sum())
     denom = max(n_pred, n_real)
-    fidelity = k / denom if denom else np.nan
+    fidelity = (2 * k - n_pred) / denom if denom else np.nan
     inter, union = int((p_sig & r_sig).sum()), int((p_sig | r_sig).sum())
     jaccard = inter / union if union else 1.0
     reach, nmae = np.nan, np.nan

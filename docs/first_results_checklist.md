@@ -310,6 +310,19 @@ bash biowulf/submit.sh bench
       ageing family and only Huang in ovulation, b1 exists nowhere yet.
       That is expected; step 9 fixes it.
 
+- [ ] `n_de_real_kept`: the DE genes, with the animal as the unit
+      (per-animal pseudobulk, moderated t-test, at least 1.5-fold). Expect
+      tens to a few hundred for a real response and few or none for a
+      compartment that does not respond. The run of 2026-12-06, which still
+      tested cells against cells, had 2,000-10,000 in every bundle, a
+      replicate that could not reproduce them, and a noise model beating
+      the transfer baseline: animal and library differences read as
+      condition effects. `de_unit` says which test a row used.
+- [ ] `r_de_direction_fidelity` and `r_de_sig_jaccard` well above 0, and
+      `r_de_lfc_nmae` below 1: a second set of animals reproduces the DE
+      genes. Where it does not, the summary names the member and leaves it
+      out; with two animals a side that will happen, and it is the honest
+      reading of two animals.
 - [ ] `b0_expr_mse` and `r_expr_mse`: the expression error is corrected
       for sampling noise (the jackknife of Arc's metrics preprint), so
       the control copy sits near 1 and a replicate near 0 wherever the

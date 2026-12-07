@@ -88,6 +88,20 @@ docs/            the memos and the tracked data tables
 `data/`, `results/`, `logs/`, `research_notes/` and `reports/` are not
 tracked (see `.gitignore`); the memos under `docs/` are.
 
+## What comes first
+
+The aim is ovarian biology: a model of what a granulosa cell does under
+a condition (hours after hCG, age, loss of the other ovary), and in time
+of the ovary as a whole. The Virtual Cell Challenge supplies a task shape
+and a well-argued set of metrics, and an entry at the end would be a
+pleasant extra. Where its conventions fit these data they are kept;
+where they do not, the biology decides. The clearest case: the Challenge
+tests cells against cells, which is right inside one pooled screen. Here
+a condition is a set of animals, so a gene counts as changed only when
+the animals say so (per-animal pseudobulk, moderated t-test, at least
+1.5-fold), and a bundle with fewer than two animals a side is not
+scored. The preregistration lists every such departure and why.
+
 ## What the 2026 Challenge found, and what changed here
 
 The results came out on 19 November 2026

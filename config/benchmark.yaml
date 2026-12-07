@@ -44,7 +44,17 @@ t3:
   n_splits: 5
   base_seed: 0
   de:
-    normalise_to: 1.0e6            # per-cell CPM for the Wilcoxon test
+    unit: animal                   # animal | cell. What a replicate is when the REAL data are tested. `animal`: one
+                                   # pseudobulk per animal and a moderated t-test between the groups (limma-style
+                                   # variance shrinkage along the abundance trend). `cell` is the Challenge's
+                                   # Wilcoxon over cells, right only when every condition shares one pooled library;
+                                   # here conditions are different animals in different libraries, and the cell-level
+                                   # test called 2,000-10,000 genes per bundle (run of 2026-12-06)
+    min_animals: 2                 # per group, for the animal-level test; fewer and the bundle is not scorable
+    min_abs_lfc: 0.585             # log2(1.5): a real DE gene also has to change by 1.5-fold. A PREDICTION, which has
+                                   # no animals, "calls" a gene when the Wilcoxon over its cells passes and the
+                                   # predicted change reaches this floor
+    normalise_to: 1.0e6            # CPM
     min_cpm_control: 5.0           # genes tested: mean > 5 CPM in the real control cells
     fdr: 0.05
     lfc_eps: 1.0e-9
