@@ -277,7 +277,7 @@ def run(cfg) -> pd.DataFrame:
     half_life = None
     if spec.get("half_lives_file"):
         from ..config import resolve_path
-        table = pd.read_csv(resolve_path(cfg, spec["half_lives_file"])).set_index("gene")["half_life_h"]
+        table = pd.read_csv(resolve_path(spec["half_lives_file"])).set_index("gene")["half_life_h"]
         half_life = table.reindex(genes).to_numpy(dtype=float)
         print(f"  measured half-lives for {int(np.isfinite(half_life).sum()):,} genes from {spec['half_lives_file']}")
     courses = _time_courses(cfg, corpus)
@@ -343,7 +343,7 @@ def run(cfg) -> pd.DataFrame:
     for path in spec.get("priors") or []:
         import yaml
         from ..config import resolve_path
-        prior = yaml.safe_load(open(resolve_path(cfg, path), encoding="utf-8"))
+        prior = yaml.safe_load(open(resolve_path(path), encoding="utf-8"))
         check = cascade_check(param_tables, prior)
         check.to_csv(out_dir / "cascade_order.csv", index=False)
         if len(check):

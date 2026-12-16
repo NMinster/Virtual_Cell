@@ -565,11 +565,60 @@ allowed to fail; it is written down either way.
 
 | # | Test case | What is new | State |
 | --- | --- | --- | --- |
-| F1 | Kinetic interpolation of the ovulatory response: predict a held-out hour from the others | mechanism against statistics on the same animals, per gene, in an organ nobody has modelled this way | coded; first run on Schuh in vitro, 2026-12-16 (results below) |
+| F1 | Kinetic interpolation of the ovulatory response: predict a held-out hour from the others | mechanism against statistics on the same animals, per gene, in an organ nobody has modelled this way | coded; first run on Schuh in vitro, 2026-12-16 (14.5): wins at the early hour only |
 | F2 | A culture dish as a stand-in for the animal: read the in vitro course at 4 h and score it on in vivo whole ovaries from another laboratory | the Challenge's own criterion ("closer than the best preclinical model") asked of an ovarian system; the pooled tables already show r = 0.85 between the two | coded (`cross_context.csv`); runs on Biowulf where both datasets are |
 | F3 | Zero-shot surgery: predict the compensating ovary's granulosa cells at 30 d from the gonadotropin-driven programmes learned from ovulation and ageing, with no surgical data in training | a prediction for a condition with no public precedent, scored on the lab's own held-out data | needs the oophorectomy object enabled and a first trained arm |
 | F4 | A virtual knockout: with the cascade prior as a mask, predict the Pgr-null and Cebpb-null periovulatory follicle and score on the public knockout expression data | the step from describing a response to explaining it | needs 14.2 to pass its check first |
 | F5 | The virtual follicle: granulosa, theca and oocyte predicted jointly, each conditioned on the others' ligands, on the Visium HD follicles | cell-cell coupling inside one anatomical unit, with spatial ground truth | needs the spatial arm |
+
+**14.5 First result of F1 (exploratory, 2026-12-16).** Schuh in vitro
+course, 0/3/6/9/12 h, three animals per hour, five compartments, labels
+transferred from Gaylord 2025; run outside Biowulf on the in vitro
+samples alone. Fold-change error over each hour's DE genes (lower is
+better; `docs/data/kinetic_holdout_schuh_invitro_exploratory_2026-12-16.csv`):
+
+| Held-out hour | Kinetic | Straight line | Nearest hour | One more animal |
+| --- | --- | --- | --- | --- |
+| 3 h (fitted on 0, 6, 9, 12) | 0.54-0.63 | 0.61-0.71 | 1.00 | 0.11-0.26 |
+| 6 h (fitted on 0, 3, 9, 12) | 0.29-0.48 | 0.20-0.24 | 0.35-0.55 | 0.13-0.23 |
+| 9 h (fitted on 0, 3, 6, 12) | 0.21-0.36 | 0.18-0.29 | 0.26-0.33 | 0.13-0.26 |
+
+Ranges are over the five compartments. What it says:
+
+- At 3 h the kinetic model beats the straight line in all five
+  compartments, and both are far from what another animal would tell
+  us. At 6 h and 9 h the straight line wins all ten tests and sits at
+  the replicate ceiling in granulosa and theca. Kinetic beats linear in
+  5 of 15, which is below KR7's two thirds: **on its exploratory run H7
+  fails as stated.** The simulations predicted exactly this pattern.
+- So the constraint earns its place only where the data stop. From 6 h
+  on, a three-hour grid already determines the answer and no model is
+  needed. Before 3 h nothing is measured and nothing predicts well.
+  The unknown part of the ovulatory response is its first three hours.
+- The cascade check agrees. The EGF-like ligands and transcription
+  factors of ovulation are up as expected (10 of 11) with fitted
+  half-lives of an hour or less (Pgr, Areg, Ereg, Ptgs2), and the
+  follicular programme is off in all seven genes. But the immediate-early
+  tier reads as DOWN at 3 h (Fos, Egr1, Nr4a1 fall and recover): its
+  induction peak, expected within the first hour, is simply not sampled,
+  and the 0 h follicles may carry isolation stress. Every tier is fitted
+  with onset 0: at this sampling the order of the cascade cannot be seen,
+  so the prior stays unimposed, as the preregistration requires.
+- Half-lives under an hour are bounds set by the first sample at 3 h,
+  not measurements.
+- A caveat on compartments: these are cultured follicles labelled by
+  transfer from whole ovaries, and granulosa cells are relabelled luteal
+  as they luteinise, so a compartment's time course mixes a change of
+  state with a change of membership.
+
+What follows: (i) the confirmatory test is F2, the in vitro course read
+at Huang's 4 h, which lies inside the window where the kinetic form
+helped; (ii) the experiment worth asking for is a dense early course
+(0, 0.5, 1, 2, 4 h after hCG) in the in vitro follicle system, ideally
+with metabolic labelling, because it is the one dataset that would both
+resolve the cascade and give granulosa half-lives; (iii) the kinetic
+form should be made less rigid (a delay before the first change) before
+it is used to regularise a learned model.
 
 ## 13. Relation to the Mouse_Compensatory repo
 

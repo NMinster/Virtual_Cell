@@ -1,0 +1,5 @@
+context,compartment,tier,expected_onset_h,expected_direction,n_listed,n_fitted,n_responding,share_expected_direction,median_onset_h,median_half_life_h,classes,not_fitted,unchanged
+schuh_ovulation_invitro,Granulosa,immediate_early,0,up,12,12,10,0.1,0.0,4.0,transient 5; reversing 3; sustained_two_phase 1; sustained 1,,"Junb, Ier2"
+schuh_ovulation_invitro,Granulosa,early_mediators,1,up,11,11,11,0.9090909090909091,0.0,2.0,sustained_two_phase 3; reversing 3; transient 3; sustained 1; delayed 1,,
+schuh_ovulation_invitro,Granulosa,effectors,4,up,14,14,14,0.6428571428571429,0.0,3.0,reversing 7; sustained_two_phase 5; transient 2,,
+schuh_ovulation_invitro,Granulosa,follicular_programme_off,0,down,7,7,7,1.0,0.0,1.5,sustained_two_phase 5; sustained 2,,
