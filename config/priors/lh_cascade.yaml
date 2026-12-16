@@ -1,0 +1,26 @@
+# The LH / hCG signalling cascade in granulosa cells, as tiers of expected timing.
+# A structural prior, not yet a constraint: `ovary-fm kinetic` reads it only to CHECK whether
+# the fitted response classes and onset times follow the order below (tables/kinetic/
+# cascade_order.csv). When that holds on held-out data it becomes a constraint on which
+# genes a model may move directly and which only downstream (project_plan.md, section 14).
+#
+# Sources: the textbook order of the ovulatory cascade (LH receptor -> cAMP/PKA and
+# EGF-like ligands -> ERK1/2 -> C/EBP, PGR, RUNX -> matrix, steroidogenic and vascular
+# effectors); Richards and colleagues' reviews; Fan et al. 2009 (ERK1/2); Park et al. 2004
+# (EGF-like factors); Robker et al. 2000 (PGR targets). Tier membership is the lab's to edit.
+family: ovulation
+compartment: Granulosa
+tiers:
+  - name: immediate_early            # minutes to 1 h; transcription factors that need no new protein
+    expected_onset_h: 0
+    genes: [Fos, Fosb, Jun, Junb, Egr1, Nr4a1, Nr4a2, Nr4a3, Ier2, Ier3, Atf3, Btg2]
+  - name: early_mediators            # 1 to 4 h; EGF-like ligands and the transcription factors of ovulation
+    expected_onset_h: 1
+    genes: [Areg, Ereg, Btc, Pgr, Ptgs2, Cebpb, Cebpd, Runx1, Runx2, Nfil3, Nrip1]
+  - name: effectors                  # 4 to 12 h; matrix remodelling, cumulus expansion, luteinisation, vessels
+    expected_onset_h: 4
+    genes: [Adamts1, Ctsl, Tnfaip6, Has2, Ptx3, Star, Cyp11a1, Sfrp4, Edn2, Vegfa, Pappa, Timp1, Sdc1, Parm1]
+  - name: follicular_programme_off   # the genes of the preovulatory follicle, shut down by the surge
+    expected_onset_h: 0
+    direction: down
+    genes: [Lhcgr, Fshr, Cyp19a1, Inha, Inhba, Hsd17b1, Nr5a2]

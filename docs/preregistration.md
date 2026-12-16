@@ -21,6 +21,7 @@ disagree, this file wins and the yaml is fixed.
 | H4 | Adding human ovary data to pretraining does not help mouse tasks at matched compute | mouse-only ≥ mouse + human | mouse + human beats mouse-only by ≥ 0.02 |
 | H5 | A spatial head over the transcript model does not beat cell2location/RCTD + BANKSY on Visium HD | no gain on the segmented-cell arbiter or on the McKey domains | a gain ≥ 0.05 |
 | H6 | A transition model conditioned on elapsed time (Δt) and trained with a multi-step consistency loss predicts a held-out **intermediate** time point of a time-course family better than nearest-time-point retrieval (b1) | higher context score on the interpolation contexts | KR6 margins not met on ≥ 2 interpolation contexts |
+| H7 | A kinetic model of each gene (production minus first-order decay, production allowed to change at most twice) predicts a held-out **interior** time point of a time course better than any statistics-only interpolation of the same animals | lower fold-change error than the straight line between the neighbouring time points, and than the nearest time point | KR7 margins not met |
 
 H1 is expected to fail (the September 2026 memo and the 2026 benchmarks say
 so); it is kept because its failure is the result that licenses dropping
@@ -31,6 +32,20 @@ contexts are the time-course families with ≥ 3 time points (ovulation:
 hCG 0/3/4/6/9/12 h across datasets; chemotherapy: sham/3 d/21 d; VCD:
 vehicle/30 d/90 d), with the middle point(s) held out and b1 defined as the
 nearest measured time point's delta.
+
+H7 (added 2026-12-16) is the mechanistic counterpart of H6 and the first
+place where biology constrains the statistics instead of only being
+scored by them. A transcript cannot jump: after a stimulus it relaxes
+towards a new level at a rate set by its half-life. H7 says that this
+one constraint, with no learning across genes or datasets, already
+interpolates a time course better than a straight line does. It is
+tested where it is most likely to hold (few time points, strong
+response) and it is allowed to fail: on simulated kinetics the straight
+line is already hard to beat at late interior time points, and the
+advantage is at the early ones, where the response is most curved. If H7
+holds, the kinetic form becomes the transition operator that H6's
+learned model is regularised towards; if it fails, H6 proceeds without
+it and the failure is reported.
 
 ## 2. Data
 
@@ -278,6 +293,59 @@ sampling step. Training order within arm B′: token prompts; cell prompts;
 condition token" is the token-only configuration of the same model. Seeds:
 0, 1, 2 for every arm; tables report the mean and the range.
 
+**The kinetic arm (K; H7).** `ovary_fm/models/kinetic.py`. For each gene
+of a compartment, in CPM of per-animal pseudobulks:
+dx/dt = α(t) − γ·x, with the production rate α changing at t = 0 (the
+stimulus) and at most once more at a time t₂. Three nested shapes
+(constant; step; impulse) have closed forms that are linear in their
+levels for a fixed (γ, t₂), so the fit is a grid over half-lives (0.25
+to 24 h) and switch times (1 to 11 h) with one weighted least-squares
+solve per grid point (weights 1/(x + 1)², i.e. relative error). The
+half-life has a log-normal prior centred on 4 h with weight 0.05 per
+observation; a table of measured half-lives, when supplied, replaces the
+centre gene by gene. The shape is chosen by BIC. No parameter is shared
+between genes and nothing is learned from other datasets: every gain or
+loss against the baselines is the constraint's own.
+
+*The test.* For every time course with at least four time points, each
+interior time point is held out in turn; the model is fitted to the
+animals of the others and its prediction of the held-out mean is
+compared, over the genes that are DE at that time point (animal-level
+test, 1.5-fold), with three alternatives fitted to the same animals: the
+nearest measured time point, the earlier one carried forward, and the
+straight line between the two neighbours in log space. The primary
+measure is the fold-change error (Σ|predicted − measured| / Σ|measured|
+against the 0 h control); direction accuracy, the correlation of fold
+changes and the RMSE are reported beside it, with a leave-one-animal-out
+error as the measure of what one more animal would say.
+
+*The cross-dataset test.* A time course fitted in one dataset is read
+off at the hours another dataset measured and compared with that
+dataset's measured response, against retrieval's choice, the source's
+nearest measured hour. The first instance is the Schuh in vitro course
+(0/3/6/9/12 h) read at 4 h and scored on Huang's 4 h, an hour Schuh
+never measured, in another laboratory's whole ovaries.
+
+*Exploratory and confirmatory.* The interior hold-outs on the Schuh in
+vitro course were run on the day this arm was written and are
+exploratory: they shaped nothing after the fact (the grid, the prior
+and the BIC rule were fixed on simulated kinetics first, and are in the
+tests), but they were seen. The confirmatory tests are the ones not yet
+run on that date: the Schuh-to-Huang cross-dataset test, and the
+interior hold-outs of every time course that enters the corpus later
+(the in vivo Schuh series if its timeline is resolved, and any course of
+four or more time points among the Tier B experiments).
+
+*The signalling prior.* `config/priors/lh_cascade.yaml` lists the LH
+cascade in granulosa cells as tiers (immediate-early transcription
+factors; EGF-like ligands and the transcription factors of ovulation;
+matrix, steroidogenic and vascular effectors; the follicular programme
+that is shut down). For now it is only checked: the stage reports, per
+tier, how many genes respond, in which direction, and with what fitted
+onset. It becomes a constraint (which genes a model may move directly
+and which only downstream) only after that check has passed on a
+confirmatory time course.
+
 ## 6. Decision rules
 
 | Rule | Reads | Passes when | If it fails |
@@ -290,6 +358,7 @@ condition token" is the token-only configuration of the same model. Seeds:
 | KR4 species | the species ablation | mouse + human beats mouse-only on mouse tasks by ≥ 0.02 at matched compute | mouse-only is the released model |
 | KR5 spatial | the spatial arm | ≥ 0.05 gain on the arbiter or the McKey domains over cell2location/RCTD + BANKSY | spatial arm dropped |
 | KR6 time | `tables/bench/scores_*_summary.csv`, interpolation contexts | the Δt-conditioned model's context score (against nearest-time-point b1) exceeds it by ≥ 0.05 with ≥ 4 of 6 members > 0, on ≥ 2 interpolation contexts | the model is reported as a one-step conditional simulator; Δt conditioning is kept only if it does not hurt KR2 |
+| KR7 kinetics | `tables/kinetic/holdout.csv`, `cross_context.csv`; confirmatory tests only | the kinetic arm's fold-change error is below the nearest time point's in every test, and below the straight line's by ≥ 0.02 in at least two thirds of the interior hold-outs; on the cross-dataset test it is below the nearest measured hour's by ≥ 0.02 in the granulosa compartment and at least one other | the kinetic form is reported as a negative result and is not used to regularise the learned transition model; the parameter tables (half-lives, response classes) are still released as description |
 
 "Beats" means the mean over three seeds exceeds the comparator's by the
 margin; no significance test is attached to 2 vs 2 animals or to three
@@ -328,6 +397,7 @@ scANVI rows, the data-size and species curves, and every deviation.
 | Date | Section | Change | Reason | Scores seen before the change? |
 | --- | --- | --- | --- | --- |
 | 2026-11-04 | all | file created as a draft | — | no |
+| 2026-12-16 | §1, §5, §6 | H7 / KR7 and the kinetic arm K added (per-gene production-decay model with at most two changes of production; interior and cross-dataset hold-outs against nearest, carry-forward and linear interpolation); the LH cascade written as a tiered prior that is checked, not yet imposed | the PI's question whether mechanism constrains the statistics (it did not), and the instruction to test work at the frontier even as a test case | the grid, prior and selection rule were fixed on simulated kinetics before any real fit. The interior hold-outs of the Schuh in vitro course were run the same day and are marked exploratory; the cross-dataset test and all later time courses are confirmatory |
 | 2026-12-07 | §4 contexts | `schuh_ovulation_invivo` switched off; Schuh sample GSM8068060 assigned to no condition (the earlier entry of this date, which moved it to in vivo 6 h on the strength of its GEO record, is withdrawn) | marker genes read library by library from the deposit (`docs/data/schuh_gse255274_marker_check_2026-12-07.csv`): the two samples labelled in vivo 0 h already show the full early hCG response, so the context has no baseline, and against it the response ran backwards (r = −0.67 with Huang, −0.59 with Schuh in vitro, early window); GSM8068060 has the profile of an unstimulated follicle whatever its label. The in vitro series is clean: 0 h unstimulated, 3 h induced, three replicates each | yes: the baseline scores and pooled tables of 2026-12-07 |
 | 2026-12-07 | §4 DE | a gene is tested when it is above 5 CPM in the real control OR the real treated group; the fold change carries a 0.5 CPM prior | Pgr, Ptgs2, Areg and Ereg, off before hCG, were untested in Huang and Schuh in vitro | as above |
 | 2026-12-07 | §2 data, QC | Gaylord 2025: the deposit carries a metadata table per sample (the authors' 11 cell types, 35 subtypes and their QC verdict), which the first manifest said did not exist; the dataset is now labelled by its authors (`cell.type`), filtered by their verdict (`QC_Filter = Kept`), and no longer receives transferred labels. Plate libraries (Smart-seq2: 240 hand-picked oocytes, 5,000-16,000 genes each) are exempt from the 10,000-gene ceiling and the MAD bounds, which had removed all but 18 of them; MAD bounds are computed per library, not per animal. 167 oocytes remain (97 at 2 months, 70 at 9 months, three animals each), which makes an oocyte ageing bundle | the QC drop-off table and the deposit itself, read on 2026-12-07 | yes: baseline scores of the runs of 2026-12-06 and 2026-12-07 |

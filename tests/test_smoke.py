@@ -238,6 +238,59 @@ def test_plate_cells_survive_qc():
     assert crosswalk_lookup(cfg["crosswalk"], "gaylord2025_mouse", "Oocyte")["major"] == "Oocytes"
 
 
+def test_kinetic_arm():
+    """dx/dt = production - decay: on a simulated time course the kinetic fit must beat the nearest
+    measured time point at every held-out hour and the straight line at the early one, where the
+    response is most curved; and it must read sustained, transient and delayed genes as such."""
+    from ovary_fm.models.kinetic import baselines, fit, predict, response_class
+    rng = np.random.default_rng(0)
+    G, hours, reps = 300, np.array([0.0, 3.0, 6.0, 9.0, 12.0]), 3
+    hl = rng.choice([0.5, 1.0, 2.0, 4.0], G)
+    gam = np.log(2) / hl
+    x0 = rng.gamma(2, 20, G) + 5
+    a1 = x0 * rng.choice([0.2, 1.0, 4.0, 10.0], G)
+    a2 = np.where(rng.random(G) < 0.5, a1, x0)
+    t2 = rng.choice([2.0, 4.0, 5.0], G)
+
+    def truth(t):
+        early = a1 + (x0 - a1) * np.exp(-gam * np.minimum(t, t2))
+        return np.where(t > t2, a2 + (early - a2) * np.exp(-gam * np.clip(t - t2, 0, None)), early)
+
+    def observe(hs):
+        Y = np.array([truth(h) * rng.lognormal(0, 0.1, G) for h in hs for _ in range(reps)]).T
+        return Y, np.repeat(hs, reps)
+
+    rmse = {}
+    for T in (3.0, 6.0, 9.0):
+        train = [h for h in hours if h != T]
+        Y, t = observe(train)
+        params = fit(Y, t)
+        target = np.log2(truth(T) + 1)
+        base = baselines({h: np.log2(truth(h) + 1) for h in train}, T)
+        rmse[T] = {"kinetic": np.sqrt(np.mean((np.log2(predict(params, T) + 1) - target) ** 2)),
+                   **{k: np.sqrt(np.mean((v - target) ** 2)) for k, v in base.items()}}
+        assert rmse[T]["kinetic"] < rmse[T]["nearest"]
+    assert rmse[3.0]["kinetic"] < rmse[3.0]["linear"]
+    # the fitted shapes read as biology
+    Y, t = observe(hours)
+    full = fit(Y, t)
+    table = pd.DataFrame({"shape": full["shape"], "t2": full["t2"], "half_life_h": full["half_life_h"],
+                          "log2fc_phase1": np.log2(full["a1"] + 1) - np.log2(full["x0"] + 1),
+                          "log2fc_phase2": np.log2(full["a2"] + 1) - np.log2(full["x0"] + 1)})
+    cls = response_class(table)["response_class"].to_numpy()
+    flat, moved = a1 == x0, a1 != x0
+    assert (cls[flat] == "unchanged").mean() > 0.8
+    transient = moved & (a2 == x0) & (hl <= 2)
+    assert np.isin(cls[transient], ["transient", "reversing"]).mean() > 0.6
+    assert np.isin(cls[moved & (a2 == a1)], ["sustained", "sustained_two_phase"]).mean() > 0.6
+    # the signalling prior is in place and well formed
+    cfg = load_config()
+    assert cfg["benchmark"]["kinetic"]["priors"] == ["config/priors/lh_cascade.yaml"]
+    import yaml
+    prior = yaml.safe_load(open(REPO_ROOT / "config" / "priors" / "lh_cascade.yaml"))
+    assert [tier["name"] for tier in prior["tiers"]][:3] == ["immediate_early", "early_mediators", "effectors"]
+
+
 def test_expression_error_is_noise_corrected():
     from ovary_fm.bench.metrics import expr_error_parts, expr_ratio, jackknife_noise, pseudobulk_log, specificity
     rng = np.random.default_rng(0)

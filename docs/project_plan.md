@@ -506,6 +506,71 @@ review (phase 1), the condition-defining gene lists (phase 2) and the
 | Over-claiming on 2 vs 2 mice | the own data cannot carry a model claim | it is a held-out context with a reported ceiling; the claims rest on the public contexts |
 | A 2026 Challenge result that changes the picture | if learned models beat retrieval on unseen contexts in late November, the T3 head design should follow them | re-read the results before phase 3; the benchmark does not change |
 
+## 14. Mechanism, and the frontier track (added 2026-12-16)
+
+Until this date everything in the repo was statistics: transfer, pooling,
+learned models. The Challenge's winners were statistical too, and its own
+analysis found them returning a cross-context average. The ovary is
+where that is least affordable: the data are thin, and the biology is
+unusually well mapped (a hormone axis with known feedback, a signalling
+cascade with a known order, a tissue that cycles). So mechanism enters
+as three constraints, in order of how soon they can be tested, each as
+an arm compared with the same model without it.
+
+**14.1 RNA kinetics (arm K; coded; preregistration H7 / KR7).**
+dx/dt = production − decay per gene and compartment, production
+changing at most twice. `ovary-fm kinetic` fits it, holds out each
+interior time point of a time course, and compares the prediction with
+nearest, carry-forward and straight-line interpolation of the same
+animals; it also reads one dataset's fitted course at the hours another
+measured. Its by-products are biology in their own right: a half-life
+and a response class (sustained, transient, delayed, reversing) for
+every gene of every compartment after hCG. The upgrade path is measured
+half-lives (`kinetic.half_lives_file`; a SLAM-seq or 4sU table in
+granulosa cells would be the first of its kind, and metabolic labelling
+of cultured follicles is an experiment this lab could run).
+
+**14.2 The LH cascade as a structural prior (written and checked; not yet
+imposed).** `config/priors/lh_cascade.yaml` lists the cascade in tiers:
+immediate-early transcription factors, then EGF-like ligands and the
+transcription factors of ovulation (Pgr, Cebpb, Runx1/2), then the
+matrix, steroidogenic and vascular effectors, with the follicular
+programme (Lhcgr, Fshr, Cyp19a1, Inha) shut down. The kinetic stage
+reports whether fitted onsets and directions follow the tiers
+(`tables/kinetic/cascade_order.csv`). Once that holds on a confirmatory
+course, the prior becomes a mask: a model may move tier-1 genes directly
+from the stimulus, tier-2 genes only through tier 1, and so on, which is
+the difference between a model that fits ovulation and one that could
+say what a Pgr-null follicle does. The public Pgr, Cebpb and ERK1/2
+knockout expression data are the test of that claim. With samples every
+three hours, tiers 1 and 2 cannot be separated in time; a 0 / 0.5 / 1 /
+2 / 4 h course in the in vitro follicle system would resolve them, and
+is the experiment to ask a collaborator for.
+
+**14.3 The hormone axis (planned; needs the cycle data).** Follicle
+growth, estradiol, the LH surge, luteal progesterone and their feedback
+on the pituitary as a small system of coupled equations (the published
+mouse and human cycle models give the form), with the cell-level model
+supplying what each compartment makes at each state. This is what turns
+a virtual granulosa cell into a virtual ovary, and it is the natural
+frame for the oophorectomy question: remove half the follicle pool, let
+FSH rise through the lost feedback, and ask what the remaining ovary's
+compartments do. It waits on the estrous-staged data (Morris 2022, once
+its stage labels are in) and on serum hormone values, which the 120 d
+cohort should collect.
+
+**14.4 The frontier track.** One test case at a time, each small enough
+to finish and new enough that the answer is not known. A test case is
+allowed to fail; it is written down either way.
+
+| # | Test case | What is new | State |
+| --- | --- | --- | --- |
+| F1 | Kinetic interpolation of the ovulatory response: predict a held-out hour from the others | mechanism against statistics on the same animals, per gene, in an organ nobody has modelled this way | coded; first run on Schuh in vitro, 2026-12-16 (results below) |
+| F2 | A culture dish as a stand-in for the animal: read the in vitro course at 4 h and score it on in vivo whole ovaries from another laboratory | the Challenge's own criterion ("closer than the best preclinical model") asked of an ovarian system; the pooled tables already show r = 0.85 between the two | coded (`cross_context.csv`); runs on Biowulf where both datasets are |
+| F3 | Zero-shot surgery: predict the compensating ovary's granulosa cells at 30 d from the gonadotropin-driven programmes learned from ovulation and ageing, with no surgical data in training | a prediction for a condition with no public precedent, scored on the lab's own held-out data | needs the oophorectomy object enabled and a first trained arm |
+| F4 | A virtual knockout: with the cascade prior as a mask, predict the Pgr-null and Cebpb-null periovulatory follicle and score on the public knockout expression data | the step from describing a response to explaining it | needs 14.2 to pass its check first |
+| F5 | The virtual follicle: granulosa, theca and oocyte predicted jointly, each conditioned on the others' ligands, on the Visium HD follicles | cell-cell coupling inside one anatomical unit, with spatial ground truth | needs the spatial arm |
+
 ## 13. Relation to the Mouse_Compensatory repo
 
 | Reused from Mouse_Compensatory | Where it goes here |

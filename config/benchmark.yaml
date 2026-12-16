@@ -198,6 +198,17 @@ t3:
 # --- the margins and kill rules (docs/preregistration.md) ---------------------
 # The pooled animal-level response: for a condition family and a compartment, what the animals
 # of every dataset agree on (ovary_fm/bench/consensus.py; tables/consensus/). A result in itself.
+# The kinetic arm (ovary_fm/models/kinetic.py; preregistration H7 / KR7): dx/dt = production - decay, fitted to
+# a time course per gene and compartment, tested by holding out each interior time point.
+kinetic:
+  prior_half_life_h: 4.0           # the centre of the log-normal prior on an mRNA's half-life
+  prior_weight: 0.05               # per observation, on (ln half-life - ln centre)^2, in log2-expression units
+  half_life_grid_h: [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 6, 8, 12, 16, 24]
+  switch_grid_h: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]   # when production may change a second time
+  min_cells_per_animal: 20         # an animal contributes a pseudobulk only with this many cells of the compartment
+  priors: [config/priors/lh_cascade.yaml]   # signalling cascades whose order the fitted classes are checked against
+  half_lives_file: null            # a csv (gene, half_life_h) of measured half-lives; replaces the prior's centre per gene
+
 consensus:
   min_datasets: 2                  # a gene is "reproducible" only when at least two DATASETS tested it
   top_n: 15                        # genes listed per direction in summary.csv and the report
