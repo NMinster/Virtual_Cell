@@ -236,8 +236,9 @@ def test_cell_calling_unit_is_the_library():
     assert keep.all() and rows == []                                       # four animals of ~17,500: no lane is overloaded
     keep, rows = call_cells(adata, metrics, q, {"name": "x"})
     assert len(rows) == 1 and rows[0]["barcodes"] == n                      # with no animal column it is read as one lane of 70,000
-    keep, rows = call_cells(adata, metrics, q, {"name": "x", "cell_calling": {"mode": "off"}})
-    assert keep.all()
+    for off in ("off", False):                                               # YAML turns a bare `off` into False
+        keep, rows = call_cells(adata, metrics, q, {"name": "x", "cell_calling": {"mode": off}})
+        assert keep.all() and rows == []
     cfg = load_config()
     mc = next(d for d in cfg["corpus"]["datasets"] if d["name"] == "mouse_comp_30d")
     assert mc["cell_calling"] == {"mode": "off"} and mc["held_out"] is True

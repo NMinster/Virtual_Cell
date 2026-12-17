@@ -377,7 +377,7 @@ datasets:
 
   - name: mouse_comp_30d
     enabled: true                  # the object is on Biowulf (81,736 nuclei); a machine without it skips the entry
-    cell_calling: {mode: off}      # a curated object: Mouse_Compensatory already called and filtered its nuclei. On
+    cell_calling: {mode: "off"}    # a curated object: Mouse_Compensatory already called and filtered its nuclei. On
                                    # 2026-12-17 the knee rule, reading the whole object as one lane, cut it to 17,853
     tier: A
     species: mouse

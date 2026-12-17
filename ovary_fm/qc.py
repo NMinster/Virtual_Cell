@@ -61,7 +61,8 @@ def call_cells(adata, metrics: pd.DataFrame, q: dict, entry: dict) -> tuple[np.n
     median barcode is nearly empty; `knee` always; `off` never."""
     spec = dict(q.get("cell_calling") or {})
     spec.update(entry.get("cell_calling") or {})
-    mode = str(spec.get("mode", "auto"))
+    mode = spec.get("mode", "auto")
+    mode = "off" if mode is False else str(mode)          # YAML reads a bare `off` as false
     keep = np.ones(adata.n_obs, dtype=bool)
     rows = []
     if mode == "off":
