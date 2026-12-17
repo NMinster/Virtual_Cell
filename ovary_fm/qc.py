@@ -66,7 +66,10 @@ def call_cells(adata, metrics: pd.DataFrame, q: dict, entry: dict) -> tuple[np.n
     rows = []
     if mode == "off":
         return keep, rows
-    samples = adata.obs["gsm_sample"].astype(str).to_numpy() if "gsm_sample" in adata.obs else np.array([entry["name"]] * adata.n_obs)
+    # the unit is the library: the per-sample name of a GEO deposit, else the animal column of a
+    # single object (81,736 curated nuclei from four mice are not one lane of 81,736 droplets)
+    key = "gsm_sample" if "gsm_sample" in adata.obs else entry.get("animal_key")
+    samples = adata.obs[key].astype(str).to_numpy() if key and key in adata.obs else np.array([entry["name"]] * adata.n_obs)
     total = metrics["total_counts"].to_numpy()
     for sample in pd.unique(samples):
         idx = np.where(samples == sample)[0]

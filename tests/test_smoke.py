@@ -64,7 +64,7 @@ def test_config_carries_the_plan():
     names = [d["name"] for d in cfg["corpus"]["datasets"]]
     assert {"isola2024", "morris2022", "huang2025", "mouse_comp_30d"} <= set(names)
     own = next(d for d in cfg["corpus"]["datasets"] if d["name"] == "mouse_comp_30d")
-    assert own["held_out"] is True and own["enabled"] is False
+    assert own["held_out"] is True and own["enabled"] is True
 
 
 def test_override_refuses_unknown_keys():
@@ -220,6 +220,27 @@ def test_pooled_response(synthetic):
     # a single dataset cannot make a gene reproducible
     single = summary[summary["n_datasets"] < 2]
     assert len(single) and (single[["n_reproducible_up", "n_reproducible_down"]].to_numpy() == 0).all()
+
+
+def test_cell_calling_unit_is_the_library():
+    """A curated object of several animals must not be read as one overloaded lane."""
+    from ovary_fm.qc import call_cells
+    import anndata as ad
+    rng = np.random.default_rng(0)
+    n = 70000
+    obs = pd.DataFrame({"mouse": rng.choice(["m1", "m2", "m3", "m4"], n)}, index=[f"c{i}" for i in range(n)])
+    adata = ad.AnnData(X=sp.csr_matrix((n, 1), dtype=np.float32), obs=obs)
+    metrics = pd.DataFrame({"total_counts": rng.integers(800, 6000, n)})
+    q = {"min_counts": 200, "cell_calling": {"mode": "auto", "max_barcodes_per_sample": 60000, "min_median_counts": 500, "expected_cells": 8000}}
+    keep, rows = call_cells(adata, metrics, q, {"name": "x", "animal_key": "mouse"})
+    assert keep.all() and rows == []                                       # four animals of ~17,500: no lane is overloaded
+    keep, rows = call_cells(adata, metrics, q, {"name": "x"})
+    assert len(rows) == 1 and rows[0]["barcodes"] == n                      # with no animal column it is read as one lane of 70,000
+    keep, rows = call_cells(adata, metrics, q, {"name": "x", "cell_calling": {"mode": "off"}})
+    assert keep.all()
+    cfg = load_config()
+    mc = next(d for d in cfg["corpus"]["datasets"] if d["name"] == "mouse_comp_30d")
+    assert mc["cell_calling"] == {"mode": "off"} and mc["held_out"] is True
 
 
 def test_plate_cells_survive_qc():
